@@ -31,7 +31,7 @@ AVANT_SUITE = [
     ("Bassins : transats", "microfibre désinfectante", "", 1),
     ("Bassins : vitres pataugeoire + pentaglisse", "", "", 1),
     ("Bassins : rebords, contremarches, échelles", "", "", 1),
-    ("Ligne d'eau", "bassin sportif, pataugeoire, wellness (Ovisol)", "lun", 1),
+    ("Ligne d'eau", "bassin sportif, pataugeoire, wellness : éponge magique, sans produit", "lun", 1),
     ("Toboggan : plage, pédiluve, inox, escalier", "autolaveuse + brosse + jet ; garde-corps inox ; escalier jet + brossage", "", 1),
     ("Wellness : inox", "garde-corps jacuzzi, cols de cygne (pierre à inox)", "", 1),
 ]
