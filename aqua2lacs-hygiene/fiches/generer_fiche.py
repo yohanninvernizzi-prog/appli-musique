@@ -21,7 +21,6 @@ TOURNEE = [
     ("Autolaveuse SC400 : accueil → douches", "plusieurs passages sur les traces ; brosse aux endroits inaccessibles", "", 28, 1),
     ("Robot du bassin", "retirer, rincer au local, relancer un cycle si non passé la nuit", "", None, 1),
     ("Tour des plages : autolaveuse SC650", "vider les poubelles, ramasser pansements, cheveux, objets perdus", "", None, 1),
-    ("Robot wellness", "mise en service", "", None, 1),
 ]
 
 AVANT_SUITE = [
@@ -104,23 +103,16 @@ def rows(items, numbered=False):
         num = f'<span class="num">{i}</span>' if numbered else ""
         cons = f' <span class="c">· {esc(consigne)}</span>' if consigne else ""
         dcell = f'<span class="day">{esc(days)}</span>' if days else ""
-        tcell = f"{minutes} min" if minutes else ("" if not numbered else "–")
         cols = (
             f'<td class="b">{box}</td><td class="t">{num}<b>{esc(name)}</b>{cons}</td>'
             f'<td class="d">{dcell}</td>'
         )
-        if numbered:
-            cols += f'<td class="m">{tcell}</td>'
-        cols += '<td class="i"></td><td class="h"></td>'
         html.append(f"<tr>{cols}</tr>")
     return "\n".join(html)
 
 
 def section(title, sub, items, cls="", numbered=False):
     head = '<th class="b"></th><th class="t">Tâche · consigne</th><th class="d">Jours</th>'
-    if numbered:
-        head += '<th class="m">Temps</th>'
-    head += '<th class="i">Initiales</th><th class="h">Heure</th>'
     return f"""
 <section class="sec {cls}">
   <h2>{title}<small>{sub}</small></h2>
@@ -197,7 +189,7 @@ footer {{ margin-top:auto; font-size: 6.4pt; color: var(--muted); display:flex; 
     <img src="data:image/jpeg;base64,{logo}" alt="Aqua2Lacs">
     <div>
       <h1>Fiche d'hygiène journalière</h1>
-      <div class="sub">Une case cochée = tâche faite. Initiales et heure à chaque ligne.</div>
+      <div class="sub">Cocher la case quand la tâche est faite.</div>
     </div>
     <div class="meta">
       <span class="l">Date</span><span class="f"></span>
@@ -210,10 +202,10 @@ footer {{ margin-top:auto; font-size: 6.4pt; color: var(--muted); display:flex; 
   <table class="prod"><tr><td>Produit du jour<br><span style="font-weight:500;color:var(--muted)">machine / jet</span></td>{produit}</tr></table>
 
   {section("1 · Avant l'ouverture : la tournée", "Arrivée 6 h en semaine, 7 h le week-end · dans cet ordre", TOURNEE, numbered=True)}
-  <p class="note">Temps indicatifs mesurés au chronomètre (médiane + 15 %), environ 1 h 50 pour les étapes 1 à 12. Le week-end, les étapes 1, 2 et 7 sont faites en matinée.</p>
+  <p class="note">Le week-end, les étapes 1, 2 et 7 (locaux du personnel) sont faites en matinée.</p>
 
   {section("2 · Avant l'ouverture : bassins, douches, toboggan", "Avant le premier public de la zone", AVANT_SUITE)}
-  {section("Tâches périodiques", "Noter la date dans « Heure »", PERIODIQUES)}
+  {section("Tâches périodiques", "Cocher le jour où elle est faite", PERIODIQUES)}
 
   <footer><span>Aqua2Lacs · fiche provisoire en attendant le protocole 2026</span><span>Recto 1/2</span></footer>
 </div>
