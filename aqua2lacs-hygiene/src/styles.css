@@ -173,7 +173,7 @@ p {
 }
 
 .btn-small {
-  min-height: 44px;
+  min-height: 48px;
   padding: 8px 14px;
   font-size: 0.92rem;
   border-radius: 12px;
@@ -223,7 +223,9 @@ p {
 .linkbtn {
   background: none;
   border: 0;
-  padding: 12px 4px;
+  min-height: 52px;
+  padding: 14px 6px;
+  border-radius: 10px;
   color: var(--petrol);
   font-weight: 600;
   text-decoration: underline;
@@ -457,6 +459,8 @@ p {
 
 .chip {
   padding: 6px 12px;
+  display: inline-flex;
+  align-items: center;
   border-radius: 999px;
   font-size: 0.9rem;
 }
@@ -557,7 +561,7 @@ p {
 .reason-chips {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 6px;
+  gap: 8px;
 }
 
 .reason-chips button {
@@ -851,7 +855,7 @@ p {
 }
 
 .segmented button {
-  min-height: 46px;
+  min-height: 52px;
   border: 0;
   border-radius: 11px;
   background: transparent;
@@ -952,7 +956,7 @@ p {
   flex: none;
   width: 64px;
   height: 64px;
-  margin: 10px 4px 10px 10px;
+  margin: 10px 14px 10px 10px;
   align-self: center;
   border-radius: 50%;
   border: 4px solid var(--petrol);
@@ -1629,7 +1633,7 @@ textarea {
 .tabs {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
-  gap: 4px;
+  gap: 8px;
 }
 
 .tabs button {
@@ -1665,4 +1669,59 @@ textarea {
     animation: none !important;
     transition: none !important;
   }
+}
+
+/* ───────── Confort tactile ─────────
+   Le surlignage natif au toucher est désactivé (il clignote mal sur iPhone) : chaque élément
+   touchable a donc son propre retour visuel à l'appui, pour savoir que le geste est pris en compte. */
+
+.chip-mode {
+  min-height: 48px;
+}
+
+.task-body {
+  border-left: 1px solid var(--line);
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+
+.task-body:active,
+.row:active,
+.side-title:active,
+.reason:active,
+.agent-tile:active,
+.choice:active {
+  background: var(--blue-soft);
+}
+
+.group-title:active,
+.tabs button:active,
+.iconbtn:active,
+.topbtn:active {
+  filter: brightness(0.88);
+}
+
+.linkbtn:active,
+.home-admin:active {
+  background: rgba(7, 94, 134, 0.1);
+}
+
+.chip-mode:active,
+.reason-chips button:active,
+.undo-bar button:active,
+.segmented button:active {
+  transform: scale(0.96);
+}
+
+.iconbtn {
+  width: 52px;
+  height: 52px;
+}
+
+/* Rien de ce qu'on touche ne doit être sélectionné comme du texte par un appui long. */
+button,
+.row,
+.task-body {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
