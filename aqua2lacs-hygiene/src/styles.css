@@ -357,23 +357,31 @@ p {
 
 .pin-keys {
   display: grid;
-  grid-template-columns: repeat(3, 84px);
-  gap: 14px;
+  /* Touches pleines, presque jointives : tout le pavé réagit au doigt, même avec des gants. */
+  grid-template-columns: repeat(3, minmax(88px, 112px));
+  gap: 8px;
+  width: 100%;
+  justify-content: center;
 }
 
 .pin-key {
   height: 84px;
-  border-radius: 50%;
+  border-radius: 18px;
   border: 0;
   background: #fff;
-  font-size: 1.9rem;
+  font-size: 2rem;
   font-weight: 700;
   color: var(--text);
   box-shadow: 0 2px 6px rgba(3, 45, 66, 0.15);
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .pin-key:active {
   background: var(--blue-soft);
+  transform: scale(0.96);
 }
 
 .pin-del {
@@ -568,6 +576,12 @@ p {
   margin-top: 6px;
   color: var(--red);
   font-weight: 700;
+}
+
+.linkbtn.danger-link {
+  color: var(--red);
+  align-self: center;
+  text-align: center;
 }
 
 .late-title {

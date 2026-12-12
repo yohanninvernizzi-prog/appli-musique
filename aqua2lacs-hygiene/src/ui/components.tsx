@@ -164,28 +164,68 @@ export function PinPad(props: { onComplete: (pin: string) => string | null | Pro
   const [pin, setPin] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // Valeurs à jour même entre deux rendus : deux appuis très rapprochés comptent bien pour deux chiffres.
+  const pinRef = useRef("");
+  const busyRef = useRef(false);
+
+  const update = (next: string) => {
+    pinRef.current = next;
+    setPin(next);
+  };
 
   const press = (digit: string) => {
-    if (busy || pin.length >= length) return;
-    const next = pin + digit;
+    if (busyRef.current || pinRef.current.length >= length) return;
+    const next = pinRef.current + digit;
     setError("");
-    setPin(next);
+    update(next);
+    if (navigator.vibrate) navigator.vibrate(10);
     if (next.length === length) {
+      busyRef.current = true;
       setBusy(true);
       setTimeout(async () => {
         const message = await props.onComplete(next);
+        busyRef.current = false;
         setBusy(false);
         if (message) {
           setError(message);
-          setPin("");
+          update("");
         }
       }, 120);
     }
   };
 
+  const erase = () => {
+    if (!busyRef.current) update(pinRef.current.slice(0, -1));
+  };
+
+  // Clavier physique (ordinateur, tablette avec clavier) : chiffres et retour arrière.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (/^[0-9]$/.test(e.key)) press(e.key);
+      else if (e.key === "Backspace") erase();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  /**
+   * Le chiffre est pris en compte dès que le doigt touche l'écran (pas au relâchement, qui arrive avec
+   * un retard sur téléphone). Le « clic » qui suit est ignoré, sauf s'il vient du clavier (detail = 0).
+   */
+  const keyProps = (action: () => void) => ({
+    type: "button" as const,
+    onPointerDown: (e: React.PointerEvent) => {
+      e.preventDefault();
+      action();
+    },
+    onClick: (e: React.MouseEvent) => {
+      if (e.detail === 0) action();
+    },
+  });
+
   return (
     <div className="pinpad">
-      <div className={`pin-dots${error ? " shake" : ""}`} aria-label={`${pin.length} chiffres saisis`}>
+      <div className={`pin-dots${error ? " shake" : ""}`} role="status" aria-live="polite" aria-label={`${pin.length} chiffres saisis sur ${length}`}>
         {Array.from({ length }, (_, i) => (
           <span key={i} className={i < pin.length ? "dot on" : "dot"} />
         ))}
@@ -195,20 +235,15 @@ export function PinPad(props: { onComplete: (pin: string) => string | null | Pro
       </p>
       <div className="pin-keys">
         {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((d) => (
-          <button key={d} type="button" className="pin-key" onClick={() => press(d)}>
+          <button key={d} className="pin-key" {...keyProps(() => press(d))}>
             {d}
           </button>
         ))}
         <span />
-        <button type="button" className="pin-key" onClick={() => press("0")}>
+        <button className="pin-key" {...keyProps(() => press("0"))}>
           0
         </button>
-        <button
-          type="button"
-          className="pin-key pin-del"
-          onClick={() => !busy && setPin(pin.slice(0, -1))}
-          aria-label="Effacer"
-        >
+        <button className="pin-key pin-del" aria-label="Effacer" {...keyProps(erase)}>
           ⌫
         </button>
       </div>

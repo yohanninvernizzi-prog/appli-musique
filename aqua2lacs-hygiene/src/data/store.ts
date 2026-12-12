@@ -900,6 +900,27 @@ export function sendSheet(
   mutate((d) => ({ ...d, sheets: upsert(d.sheets, sent) }), [{ kind: "sheet", row: sheetToRow(sent) }]);
 }
 
+/**
+ * L'agent abandonne SA fiche non signée (ouverte par erreur, démonstration) : ses validations et
+ * la fiche sont effacées, comme s'il avait annulé chaque validation une à une. Une fiche envoyée
+ * ne peut jamais être abandonnée.
+ */
+export function abandonSheet(): void {
+  const { sheetId, agentId } = session;
+  if (!sheetId || !agentId || !sheetIsOpen(sheetId)) return;
+  const mine = data.completions.filter((c) => c.sheetId === sheetId && c.agentId === agentId);
+  if (chrono?.sheetId === sheetId) setTimer(null);
+  mutate(
+    (d) => ({
+      ...d,
+      completions: d.completions.filter((c) => c.sheetId !== sheetId),
+      sheets: d.sheets.filter((s) => s.id !== sheetId),
+    }),
+    [...mine.map((c): Op => ({ kind: "delete_completion", id: c.id })), { kind: "delete_sheet", id: sheetId }],
+  );
+  setSession({ agentId: null, sheetId: null, admin: false });
+}
+
 /** L'agent indique s'il travaille seul ou à deux, et quel poste il tient. */
 export function setSheetMode(mode: WorkMode, post: Post): void {
   const sheet = data.sheets.find((s) => s.id === session.sheetId);

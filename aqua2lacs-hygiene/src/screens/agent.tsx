@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import logo from "../assets/logo.webp";
 import {
+  abandonSheet,
   agentLabel,
   agentName,
   cancelTimer,
@@ -834,6 +835,7 @@ export function Recap() {
   const [comment, setComment] = useState("");
   const [anomaly, setAnomaly] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [abandoning, setAbandoning] = useState(false);
 
   useEffect(() => {
     if (session.agentId && sheet?.sentAt) go("/merci", true);
@@ -1022,6 +1024,43 @@ export function Recap() {
           {useInitials ? "Signer au doigt à la place" : "Mettre mes initiales à la place"}
         </button>
       </section>
+
+      <button className="linkbtn danger-link" onClick={() => setAbandoning(true)}>
+        Abandonner cette fiche (ouverte par erreur, démonstration…)
+      </button>
+
+      {abandoning && (
+        <Modal title="Abandonner ta fiche ?" onClose={() => setAbandoning(false)}>
+          <p className="detail-text">
+            À utiliser si tu n'étais pas en service : appli ouverte par erreur, démonstration, essai.{" "}
+            {mine.length > 1 ? (
+              <strong>
+                Tes {mine.length} validations de cette fiche seront effacées et les tâches redeviendront « à faire ».
+              </strong>
+            ) : mine.length === 1 ? (
+              <strong>Ta validation de cette fiche sera effacée et la tâche redeviendra « à faire ».</strong>
+            ) : (
+              <strong>Cette fiche est vide : elle sera simplement supprimée.</strong>
+            )}{" "}
+            Rien n'est envoyé au responsable.
+          </p>
+          <div className="detail-actions">
+            <Btn
+              kind="danger"
+              block
+              onClick={() => {
+                abandonSheet();
+                go("/", true);
+              }}
+            >
+              Abandonner la fiche
+            </Btn>
+            <Btn kind="secondary" block onClick={() => setAbandoning(false)}>
+              Garder ma fiche
+            </Btn>
+          </div>
+        </Modal>
+      )}
 
       {confirming && (
         <Modal title="Envoyer ta fiche ?" onClose={() => setConfirming(false)}>

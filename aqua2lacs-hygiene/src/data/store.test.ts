@@ -206,6 +206,26 @@ describe("appareil partagé", () => {
   });
 });
 
+describe("abandon de fiche", () => {
+  it("l'agent abandonne sa fiche non signée : fiche et validations effacées, rien d'envoyé", async () => {
+    expect(await store.loginAgent("a1", "1111")).toBeNull();
+    store.setSheetMode("solo", 0);
+    const sheetId = store.getData().sheets.find((s) => s.agentId === "a1" && !s.sentAt)!.id;
+    expect(store.validateTask(openItem())).not.toBeNull();
+    await store.syncNow();
+    expect(doneOnServer("a1")).toBe(1);
+    expect(h.server.sheets.has(sheetId)).toBe(true);
+
+    store.abandonSheet();
+    expect(JSON.parse(h.mem["a2l-hygiene-session-v1"]).agentId).toBeNull();
+    await store.syncNow();
+    expect(doneOnServer("a1")).toBe(0);
+    expect(h.server.sheets.has(sheetId)).toBe(false);
+    expect(store.getData().sheets.some((s) => s.id === sheetId)).toBe(false);
+    expect(outbox()).toHaveLength(0);
+  });
+});
+
 describe("validation", () => {
   it("un double tap ne valide qu'un passage", async () => {
     expect(await store.loginAgent("a1", "1111")).toBeNull();
