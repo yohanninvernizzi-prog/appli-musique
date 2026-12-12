@@ -190,6 +190,22 @@ describe("file d'attente", () => {
   });
 });
 
+describe("appareil partagé", () => {
+  it("après 15 minutes sans activité, le code est redemandé et la fiche est retrouvée", async () => {
+    expect(await store.loginAgent("a1", "1111")).toBeNull();
+    store.setSheetMode("solo", 0);
+    const sheetId = store.getData().sheets.find((s) => s.agentId === "a1" && !s.sentAt)!.id;
+    expect(store.validateTask(openItem())).not.toBeNull();
+    store.noteActivity();
+    expect(store.lockIfIdle(Date.now() + 5 * 60 * 1000)).toBe(false);
+    expect(store.lockIfIdle(Date.now() + store.IDLE_LIMIT_MS + 1000)).toBe(true);
+    expect(store.getData().sheets.some((s) => s.id === sheetId)).toBe(true);
+    expect(await store.loginAgent("a1", "1111")).toBeNull();
+    const reopened = store.getData().sheets.find((s) => s.agentId === "a1" && !s.sentAt)!;
+    expect(reopened.id).toBe(sheetId);
+  });
+});
+
 describe("validation", () => {
   it("un double tap ne valide qu'un passage", async () => {
     expect(await store.loginAgent("a1", "1111")).toBeNull();

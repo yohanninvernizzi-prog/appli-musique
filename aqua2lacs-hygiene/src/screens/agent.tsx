@@ -30,15 +30,20 @@ import {
 } from "../data/store";
 import {
   buildChecklist,
+  currentMoment,
+  hhmm,
   isClosed,
+  isSideFor,
   progressOf,
   remainingMinutes,
   teamStreak,
+  unansweredEssentials,
   type ChecklistItem,
+  type WorkContext,
 } from "../domain/checklist";
 import { formatDayLong, formatDayShort, formatTime, today, weekdayOf } from "../domain/dates";
 import { describeRecurrence } from "../domain/recurrence";
-import { NOT_DONE_REASONS, type AppData, type Completion, type Moment, type Post } from "../domain/types";
+import { NOT_DONE_REASONS, type AppData, type Completion, type Post } from "../domain/types";
 import { Btn, Empty, Field, Icon, Modal, PinPad, ProgressBar, Screen, SignaturePad, Toggle } from "../ui/components";
 import { go } from "../ui/router";
 
@@ -91,29 +96,71 @@ export function PinScreen({ agentId }: { agentId: string }) {
           return error;
         }}
       />
+      <ContactLine data={data} lead="Pas de code ou un problème ? Appelle" />
     </Screen>
   );
 }
 
 // ───────── Checklist du jour ─────────
 
-function currentMomentId(moments: Moment[]): string | null {
-  const now = new Date();
-  const hhmm = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
-  const regular = moments.filter((m) => !m.bonus).sort((a, b) => a.startTime.localeCompare(b.startTime));
-  let current: string | null = regular[0]?.id ?? null;
-  for (const m of regular) if (m.startTime <= hhmm) current = m.id;
-  return current;
+/** Ligne « Urgent ? Appelle le … » avec les numéros réglés par le responsable (rien si aucun). */
+export function ContactLine({ data, lead = "Urgent ? Appelle" }: { data: AppData; lead?: string }) {
+  const { managerPhone, oncallPhone } = data.settings;
+  if (!managerPhone && !oncallPhone) return null;
+  const tel = (n: string) => `tel:${n.replace(/[^\d+]/g, "")}`;
+  return (
+    <p className="contact-line">
+      {lead}{" "}
+      {managerPhone && (
+        <a href={tel(managerPhone)}>
+          le responsable au <strong>{managerPhone}</strong>
+        </a>
+      )}
+      {managerPhone && oncallPhone && " ou "}
+      {oncallPhone && (
+        <a href={tel(oncallPhone)}>
+          l'astreinte technique au <strong>{oncallPhone}</strong>
+        </a>
+      )}
+      .
+    </p>
+  );
 }
 
-function cheer(ratio: number, total: number): string {
-  if (total === 0) return "Rien de prévu pour le moment.";
-  if (ratio >= 1) return "Tout est fait. Bravo à l'équipe !";
+/** Bouton de sortie en deux temps : un premier appui demande confirmation. */
+function ChangeAgentButton() {
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const t = setTimeout(() => setArmed(false), 4000);
+    return () => clearTimeout(t);
+  }, [armed]);
+  return (
+    <button
+      className={`topbtn${armed ? " armed" : ""}`}
+      onClick={() => {
+        if (!armed) return setArmed(true);
+        logout();
+        go("/", true);
+      }}
+    >
+      {armed ? "Confirmer ?" : "Changer d'agent"}
+    </button>
+  );
+}
+
+function cheer(done: number, total: number): string {
+  if (total === 0) return "Rien d'essentiel à faire pour le moment.";
+  if (done >= total) return "Tournée terminée ! Tu peux envoyer ta fiche ou continuer.";
+  const ratio = done / total;
   if (ratio >= 0.75) return "Presque fini, encore un petit effort !";
   if (ratio >= 0.5) return "La moitié est faite, beau travail !";
   if (ratio > 0) return "C'est bien parti !";
-  return "C'est parti pour une belle journée !";
+  return "C'est parti !";
 }
+
+/** Le temps restant reste masqué tant que les durées des tâches ne sont pas validées par des mesures. */
+const SHOW_REMAINING_TIME = false;
 
 export function Today() {
   const data = useData();
@@ -135,43 +182,60 @@ export function Today() {
   }, [session.agentId, sheet, staleSheet, needsMode]);
 
   const items = useMemo(() => buildChecklist(data, day, test), [data, day, test]);
+  const time = hhmm();
+  const now = currentMoment(data.moments, time);
+  /** Tâches de l'agent dues à cette heure : celles des moments déjà commencés (hors retards). */
+  const dueNow = (list: ChecklistItem[]) =>
+    sheet
+      ? list.filter(
+          (i) =>
+            !i.late &&
+            !i.bonus &&
+            !isSideFor(i, { mode: sheet.mode, post: sheet.post }) &&
+            (i.moment?.startTime ?? "00:00") <= time,
+        )
+      : [];
   const [showAll, setShowAll] = useState(false);
+  // Bloc ouvert au départ : le premier moment commencé qui n'est pas terminé, sinon le moment en cours.
   const [open, setOpen] = useState<Record<string, boolean>>(() => {
-    const id = currentMomentId(data.moments);
-    return id ? { [id]: true } : {};
+    const firstOpen = dueNow(items).find((i) => !i.complete)?.task.momentId ?? now?.id;
+    return firstOpen ? { [firstOpen]: true } : {};
   });
   const [openSide, setOpenSide] = useState<Record<string, boolean>>({});
+  const [lateOpen, setLateOpen] = useState(false);
   const [detailKey, setDetailKey] = useState<string | null>(null);
   // Tâches validées à l'instant : elles restent affichées un court moment, le temps de voir l'animation.
   const [popped, setPopped] = useState<string[]>([]);
+  // Dernière validation : un bandeau permet de l'annuler pendant 5 secondes.
+  const [undo, setUndo] = useState<{ id: string; name: string } | null>(null);
+  useEffect(() => {
+    if (!undo) return;
+    const t = setTimeout(() => setUndo(null), 5000);
+    return () => clearTimeout(t);
+  }, [undo]);
 
   if (!session.agentId || !sheet || sheet.sentAt || staleSheet || needsMode) return null;
 
   const keyOf = (i: ChecklistItem) => `${i.task.id}@${i.dueDate}`;
+  const ctx: WorkContext = { mode: sheet.mode, post: sheet.post };
   const solo = sheet.mode === "solo";
   const team = getTeam(data, session);
   const otherPost = sheet.post === 1 ? 2 : 1;
   const partner = team.find((t) => t.mode === "duo" && t.post === otherPost);
-  /**
-   * Tâches « de côté » : seul, celles qui ne sont pas essentielles ; à deux, celles du poste du collègue.
-   * Elles restent accessibles mais ne comptent pas dans la progression de l'agent.
-   */
-  const isSide = (i: ChecklistItem) => {
-    if (i.late || i.bonus) return false;
-    if (solo) return !i.task.essential;
-    const zonePost = i.zone?.post ?? 0;
-    return zonePost !== 0 && zonePost !== sheet.post;
-  };
+  const isSide = (i: ChecklistItem) => isSideFor(i, ctx);
   const sideLabel = solo
     ? "Si le temps le permet"
     : `Poste ${otherPost}${partner ? ` · ${partner.agentName}` : ""}`;
-  const mine = items.filter((i) => !isSide(i));
-  const progress = progressOf(mine);
-  const minutesLeft = remainingMinutes(mine);
+  // Le compteur principal porte sur ce qui est dû à cette heure, pas sur toute la journée.
+  const nowMain = dueNow(items);
+  const progress = progressOf(nowMain);
+  const minutesLeft = remainingMinutes(nowMain);
   // En mode connecté, l'appareil ne connaît qu'une partie de l'historique : la série viendra du serveur.
   const streak = REMOTE ? 0 : teamStreak(data, day);
   const product = data.settings.productByWeekday[weekdayOf(day) - 1];
   const late = items.filter((i) => i.late);
+  const lateMain = late.filter((i) => !isSide(i));
+  const lateSide = late.filter(isSide);
   const detail = items.find((i) => keyOf(i) === detailKey) ?? null;
   const visible = (i: ChecklistItem) => showAll || !i.complete || popped.includes(keyOf(i));
   const moments = [...data.moments].sort((a, b) => a.order - b.order);
@@ -181,16 +245,21 @@ export function Today() {
   const activeTimer = timer && timer.sheetId === sheet.id ? timer : null;
   const timedItem = activeTimer ? (items.find((i) => timerKey(i) === activeTimer.key) ?? null) : null;
 
-  const celebrate = (item: ChecklistItem) => {
+  const celebrate = (item: ChecklistItem, c: Completion) => {
     const key = keyOf(item);
     setPopped((list) => [...list, key]);
     setTimeout(() => setPopped((list) => list.filter((k) => k !== key)), 1600);
+    setUndo({ id: c.id, name: item.task.name });
     if (navigator.vibrate) navigator.vibrate(30);
   };
 
   const tap = (item: ChecklistItem) => {
-    if (timing) startTimer(item);
-    else if (validateTask(item)) celebrate(item);
+    if (timing) {
+      startTimer(item);
+      return;
+    }
+    const c = validateTask(item);
+    if (c) celebrate(item, c);
   };
 
   const card = (item: ChecklistItem) => (
@@ -212,7 +281,8 @@ export function Today() {
     let lastZone = "";
     return list.map((item) => {
       // Les tâches essentielles forment une tournée ordonnée : un seul intertitre, pas un par zone.
-      const zoneName = item.task.essential && !item.bonus ? "L'essentiel, dans l'ordre" : (item.zone?.name ?? "Autre");
+      const zoneName =
+        item.task.essential && !item.bonus && !item.late ? "L'essentiel, dans l'ordre" : (item.zone?.name ?? "Autre");
       const header = zoneName !== lastZone ? <h3 className="zone-title">{zoneName}</h3> : null;
       lastZone = zoneName;
       return (
@@ -224,35 +294,60 @@ export function Today() {
     });
   };
 
+  /** Sous-liste repliable des tâches « de côté ». */
+  const sideBlock = (key: string, list: ChecklistItem[]) => {
+    if (list.length === 0) return null;
+    const isOpen = !!openSide[key];
+    return (
+      <>
+        <button className="side-title" onClick={() => setOpenSide({ ...openSide, [key]: !isOpen })} aria-expanded={isOpen}>
+          <span className="group-name">{sideLabel}</span>
+          <span>
+            {list.filter((i) => i.complete).length}/{list.length}
+          </span>
+          <Icon name={isOpen ? "up" : "down"} size={18} />
+        </button>
+        {isOpen && byZone(list.filter(visible))}
+      </>
+    );
+  };
+
+  const lateVisible = lateMain.filter(visible).length + lateSide.filter(visible).length;
+
   return (
     <Screen
       title={`Bonjour ${me?.firstName ?? ""}`}
       subtitle={formatDayLong(day)}
-      right={
-        <button
-          className="iconbtn"
-          aria-label="Changer d'agent"
-          onClick={() => {
-            logout();
-            go("/", true);
-          }}
-        >
-          <Icon name="logout" />
-        </button>
-      }
+      right={<ChangeAgentButton />}
       footer={
         <>
+          {undo && (
+            <div className="undo-bar" role="status">
+              <span>
+                ✓ <strong>{undo.name}</strong>
+              </span>
+              <button
+                onClick={() => {
+                  undoCompletion(undo.id);
+                  setUndo(null);
+                }}
+              >
+                Annuler
+              </button>
+            </div>
+          )}
           {activeTimer && (
             <TimerBar
               timer={activeTimer}
               onStop={() => {
-                if (timedItem && stopTimer(timedItem)) celebrate(timedItem);
+                const c = timedItem ? stopTimer(timedItem) : null;
+                if (timedItem && c) celebrate(timedItem, c);
                 else cancelTimer();
               }}
             />
           )}
           <Btn block onClick={() => go("/recap")}>
-            Terminer mon service
+            Fin de service : signer ma fiche
           </Btn>
         </>
       }
@@ -269,19 +364,19 @@ export function Today() {
           <strong className="hero-count">
             {progress.done}/{progress.total}
           </strong>
-          <span className="hero-cheer">{cheer(progress.ratio, progress.total)}</span>
+          <span className="hero-cheer">
+            <b>À faire jusqu'ici{now ? ` (${now.name.toLowerCase()})` : ""} · </b>
+            {cheer(progress.done, progress.total)}
+          </span>
         </div>
         <ProgressBar ratio={progress.ratio} />
         <div className="hero-chips">
           <button className="chip chip-mode" onClick={() => go("/mode")}>
             {solo ? "Seul : tâches essentielles" : `À deux : poste ${sheet.post}`} · <u>changer</u>
           </button>
-          {minutesLeft > 0 && (
+          {SHOW_REMAINING_TIME && minutesLeft > 0 && (
             <span className="chip chip-product">
-              Reste environ{" "}
-              <strong>
-                {minutesLeft >= 60 ? `${Math.floor(minutesLeft / 60)} h ${String(minutesLeft % 60).padStart(2, "0")}` : `${minutesLeft} min`}
-              </strong>
+              Reste environ <strong>{minutesLeft} min</strong>
             </span>
           )}
           {product && (
@@ -324,15 +419,6 @@ export function Today() {
         </button>
       </div>
 
-      {late.filter(visible).length > 0 && (
-        <section className="group group-late">
-          <h2 className="group-title static">
-            <Icon name="alert" size={20} /> En retard
-          </h2>
-          {late.filter(visible).map(card)}
-        </section>
-      )}
-
       {moments.map((m) => {
         const all = items.filter((i) => !i.late && i.task.momentId === m.id);
         if (all.length === 0) return null;
@@ -340,42 +426,43 @@ export function Today() {
         const side = all.filter(isSide);
         const shown = main.filter(visible);
         const done = main.filter((i) => i.complete).length;
-        const sideDone = side.filter((i) => i.complete).length;
         const isOpen = !!open[m.id];
-        const sideOpen = !!openSide[m.id];
         return (
           <section key={m.id} className={`group${m.bonus ? " group-bonus" : ""}`}>
             <button className="group-title" onClick={() => setOpen({ ...open, [m.id]: !isOpen })} aria-expanded={isOpen}>
               <span className="group-name">
                 {m.name}
                 {m.bonus && <small> · facultatif</small>}
+                {!m.bonus && main.length === 0 && <small> · rien d'obligatoire</small>}
               </span>
-              <span className={`group-count${done === main.length ? " full" : ""}`}>
-                {done}/{main.length}
-              </span>
+              {main.length > 0 && (
+                <span className={`group-count${done === main.length ? " full" : ""}`}>
+                  {done}/{main.length}
+                </span>
+              )}
               <Icon name={isOpen ? "up" : "down"} size={20} />
             </button>
             {isOpen && main.length > 0 && shown.length === 0 && <p className="group-done">✓ Tout est fait ici.</p>}
             {isOpen && byZone(shown)}
-            {isOpen && side.length > 0 && (
-              <>
-                <button
-                  className="side-title"
-                  onClick={() => setOpenSide({ ...openSide, [m.id]: !sideOpen })}
-                  aria-expanded={sideOpen}
-                >
-                  <span className="group-name">{sideLabel}</span>
-                  <span>
-                    {sideDone}/{side.length}
-                  </span>
-                  <Icon name={sideOpen ? "up" : "down"} size={18} />
-                </button>
-                {sideOpen && byZone(side.filter(visible))}
-              </>
-            )}
+            {isOpen && sideBlock(m.id, side)}
           </section>
         );
       })}
+
+      {/* Retards : après la journée, repliés, pour ne pas passer avant la tournée. */}
+      {lateVisible > 0 && (
+        <section className="group group-late">
+          <button className="group-title late-title" onClick={() => setLateOpen(!lateOpen)} aria-expanded={lateOpen}>
+            <span className="group-name">
+              <Icon name="alert" size={20} /> En retard
+            </span>
+            <span className="group-count">{lateMain.length + lateSide.length}</span>
+            <Icon name={lateOpen ? "up" : "down"} size={20} />
+          </button>
+          {lateOpen && lateMain.filter(visible).map(card)}
+          {lateOpen && sideBlock("late", lateSide)}
+        </section>
+      )}
 
       {detail && <TaskDetail item={detail} data={data} onClose={() => setDetailKey(null)} />}
     </Screen>
@@ -597,7 +684,8 @@ function TaskDetail({ item, data, onClose }: { item: ChecklistItem; data: AppDat
         <Field label="Commentaire (facultatif)">
           <textarea value={comment} onChange={(e) => setComment(e.target.value)} rows={2} />
         </Field>
-        <Toggle checked={anomaly} onChange={setAnomaly} label="Signaler une anomalie au responsable" />
+        <Toggle checked={anomaly} onChange={setAnomaly} label="Signaler une anomalie" />
+        {anomaly && <AnomalyHint data={data} />}
         <Btn
           block
           disabled={!reason}
@@ -676,7 +764,8 @@ function TaskDetail({ item, data, onClose }: { item: ChecklistItem; data: AppDat
               placeholder="Ex. : distributeur de savon cassé"
             />
           </Field>
-          <Toggle checked={anomaly} onChange={setAnomaly} label="Signaler une anomalie au responsable" />
+          <Toggle checked={anomaly} onChange={setAnomaly} label="Signaler une anomalie" />
+          {anomaly && <AnomalyHint data={data} />}
           <Btn
             kind="secondary"
             block
@@ -712,17 +801,39 @@ function TaskDetail({ item, data, onClose }: { item: ChecklistItem; data: AppDat
   );
 }
 
+/** Rappel affiché quand l'agent coche « anomalie » : personne n'est prévenu automatiquement. */
+function AnomalyHint({ data }: { data: AppData }) {
+  return (
+    <div className="hint">
+      Notée sur ta fiche : le responsable la verra à sa prochaine consultation, il n'est pas prévenu automatiquement.
+      <ContactLine data={data} />
+    </div>
+  );
+}
+
 // ───────── Récapitulatif et signature ─────────
+
+/** Motifs proposés en une touche pour une tâche essentielle non faite, avec un libellé court. */
+const QUICK_REASONS: [reason: string, label: string][] = [
+  ["Pas le temps", "Pas le temps"],
+  ["Zone fermée", "Zone fermée"],
+  ["Matériel manquant ou cassé", "Matériel"],
+  ["Produit manquant", "Produit"],
+];
 
 export function Recap() {
   const data = useData();
   const session = useSession();
   const sheet = data.sheets.find((s) => s.id === session.sheetId);
+  const me = data.agents.find((a) => a.id === session.agentId);
   const [signature, setSignature] = useState("");
-  const [initials, setInitials] = useState("");
+  const [initials, setInitials] = useState(
+    () => `${me?.firstName.trim()[0] ?? ""}${me?.lastName.trim()[0] ?? ""}`.toUpperCase(),
+  );
   const [useInitials, setUseInitials] = useState(false);
   const [comment, setComment] = useState("");
   const [anomaly, setAnomaly] = useState(false);
+  const [confirming, setConfirming] = useState(false);
 
   useEffect(() => {
     if (session.agentId && sheet?.sentAt) go("/merci", true);
@@ -735,9 +846,36 @@ export function Recap() {
   const notDone = mine.filter((c) => c.status === "not_done");
   const caughtUp = done.filter((c) => c.dueDate < c.doneDate);
   const anomalies = mine.filter((c) => c.anomaly);
-  const remaining = buildChecklist(data, sheet.date, sheet.test).filter((i) => !i.bonus && !i.complete);
   const stale = sheet.date < today();
-  const ready = useInitials ? initials.trim().length >= 2 : signature !== "";
+  // Essentielles des moments déjà commencés, sans réponse : un motif est demandé avant l'envoi.
+  // (Fiche de la veille : un motif saisi aujourd'hui est rattaché à cette fiche, on le compte aussi.)
+  const answeredHere = new Set(notDone.map((c) => `${c.taskId}@${c.dueDate}`));
+  const unanswered = unansweredEssentials(
+    buildChecklist(data, sheet.date, sheet.test),
+    { mode: sheet.mode, post: sheet.post },
+    stale ? "23:59" : hhmm(),
+    sheet.id,
+  ).filter((i) => !answeredHere.has(`${i.task.id}@${i.dueDate}`));
+  const signed = useInitials ? initials.trim().length >= 2 : signature !== "";
+  const ready = signed && unanswered.length === 0;
+  const blocker =
+    unanswered.length > 0
+      ? `Réponds aux ${unanswered.length} tâche${unanswered.length > 1 ? "s" : ""} en rouge`
+      : !signed
+        ? useInitials
+          ? "Mets tes initiales en bas"
+          : "Signe en bas avec ton doigt"
+        : "";
+
+  const send = () => {
+    sendSheet(sheet.id, {
+      signature: useInitials ? "" : signature,
+      initials: useInitials ? initials.trim().toUpperCase() : "",
+      comment: comment.trim(),
+      anomaly,
+    });
+    go("/merci", true);
+  };
 
   return (
     <Screen
@@ -745,21 +883,8 @@ export function Recap() {
       subtitle={`${sheet.agentName} · ${formatDayLong(sheet.date)}`}
       onBack={stale ? undefined : () => go("/jour", true)}
       footer={
-        <Btn
-          block
-          kind="success"
-          disabled={!ready}
-          onClick={() => {
-            sendSheet(sheet.id, {
-              signature: useInitials ? "" : signature,
-              initials: useInitials ? initials.trim().toUpperCase() : "",
-              comment: comment.trim(),
-              anomaly,
-            });
-            go("/merci", true);
-          }}
-        >
-          Signer et envoyer ma fiche
+        <Btn block kind="success" disabled={!ready} onClick={() => setConfirming(true)}>
+          {ready ? "Signer et envoyer ma fiche" : blocker}
         </Btn>
       }
     >
@@ -767,6 +892,39 @@ export function Recap() {
         <p className="banner-warn">
           Ta fiche du {formatDayLong(sheet.date)} n'a pas été envoyée. Signe-la pour commencer un nouveau service.
         </p>
+      )}
+
+      {unanswered.length > 0 && (
+        <section className="card card-danger">
+          <h2>
+            {unanswered.length} tâche{unanswered.length > 1 ? "s" : ""} essentielle{unanswered.length > 1 ? "s" : ""}{" "}
+            sans réponse
+          </h2>
+          <p className="detail-zone">Pour chacune, touche la raison. Si tu l'as faite, reviens en arrière et valide-la.</p>
+          {unanswered.length > 1 && (
+            <Btn
+              block
+              kind="secondary"
+              onClick={() => unanswered.forEach((i) => markNotDone(i, "Pas le temps", "", false))}
+            >
+              Pas le temps pour toutes
+            </Btn>
+          )}
+          <ul className="unanswered">
+            {unanswered.map((i) => (
+              <li key={`${i.task.id}@${i.dueDate}`}>
+                <strong>{i.task.name}</strong>
+                <div className="reason-chips">
+                  {QUICK_REASONS.map(([reason, label]) => (
+                    <button key={reason} onClick={() => markNotDone(i, reason, "", reason.includes("manquant"))}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
       <div className="stats">
@@ -823,19 +981,14 @@ export function Recap() {
       )}
 
       {anomalies.length > 0 && (
-        <p className="banner-warn">
-          ⚠ {anomalies.length} anomalie{anomalies.length > 1 ? "s" : ""} signalée{anomalies.length > 1 ? "s" : ""} au
-          responsable.
-        </p>
+        <div className="banner-warn">
+          ⚠ {anomalies.length} anomalie{anomalies.length > 1 ? "s" : ""} notée{anomalies.length > 1 ? "s" : ""} sur ta
+          fiche. Le responsable la verra à sa prochaine consultation : il n'est pas prévenu automatiquement.
+          <ContactLine data={data} />
+        </div>
       )}
 
       {mine.length === 0 && <Empty>Tu n'as validé aucune tâche pendant ce service.</Empty>}
-
-      <p className="recap-remaining">
-        {remaining.length === 0
-          ? "Toute la checklist du jour est faite. Bravo !"
-          : `Il reste ${remaining.length} tâche${remaining.length > 1 ? "s" : ""} pour l'équipe aujourd'hui.`}
-      </p>
 
       <section className="card">
         <h2>Un mot pour le responsable ?</h2>
@@ -869,6 +1022,32 @@ export function Recap() {
           {useInitials ? "Signer au doigt à la place" : "Mettre mes initiales à la place"}
         </button>
       </section>
+
+      {confirming && (
+        <Modal title="Envoyer ta fiche ?" onClose={() => setConfirming(false)}>
+          <p className="detail-text">
+            {mine.length === 0 ? (
+              <strong>Ta fiche est vide : tu n'as validé aucune tâche. </strong>
+            ) : (
+              <>
+                <strong>
+                  {done.length} tâche{done.length > 1 ? "s" : ""} faite{done.length > 1 ? "s" : ""}
+                </strong>
+                {notDone.length > 0 && `, ${notDone.length} non faite${notDone.length > 1 ? "s" : ""} avec un motif`}.{" "}
+              </>
+            )}
+            Une fois envoyée, ta fiche ne peut plus être modifiée.
+          </p>
+          <div className="detail-actions">
+            <Btn kind="success" block onClick={send}>
+              Envoyer ma fiche
+            </Btn>
+            <Btn kind="secondary" block onClick={() => setConfirming(false)}>
+              Revenir
+            </Btn>
+          </div>
+        </Modal>
+      )}
     </Screen>
   );
 }
@@ -879,10 +1058,20 @@ export function Thanks() {
   const sync = useSync();
   const sheet = data.sheets.find((s) => s.id === session.sheetId);
   const count = data.completions.filter((c) => c.sheetId === sheet?.id && c.status === "done").length;
+  const [left, setLeft] = useState(10);
   const finish = () => {
     logout();
     go("/", true);
   };
+  // Appareil partagé : retour automatique à l'accueil, pour que le suivant n'agisse pas sous ce nom.
+  useEffect(() => {
+    if (left <= 0) {
+      finish();
+      return;
+    }
+    const t = setTimeout(() => setLeft((n) => n - 1), 1000);
+    return () => clearTimeout(t);
+  }, [left]);
   return (
     <div className="thanks">
       <div className="thanks-check">
@@ -895,7 +1084,7 @@ export function Thanks() {
           ? `${count} tâche${count > 1 ? "s" : ""} validée${count > 1 ? "s" : ""}. Merci pour ton travail${sheet ? `, ${sheet.agentName.split(" ")[0]}` : ""} !`
           : "Merci, bonne fin de journée !"}
       </p>
-      <Btn onClick={finish}>Terminer</Btn>
+      <Btn onClick={finish}>Terminer ({left})</Btn>
     </div>
   );
 }

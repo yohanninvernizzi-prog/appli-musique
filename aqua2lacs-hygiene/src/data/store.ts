@@ -110,6 +110,7 @@ function normalize(d: AppData): AppData {
     })),
     team: d.team ?? [],
     deletions: (d.deletions ?? []).map((x) => ({ ...x, sheetId: x.sheetId ?? null })),
+    settings: { ...d.settings, managerPhone: d.settings.managerPhone ?? "", oncallPhone: d.settings.oncallPhone ?? "" },
   };
 }
 
@@ -205,6 +206,29 @@ export const useData = (): AppData => useSyncExternalStore(subscribe, getData);
 export const useSession = (): Session => useSyncExternalStore(subscribe, () => session);
 export const useSync = (): SyncStatus => useSyncExternalStore(subscribe, () => status);
 export const dismissNotice = () => setStatus({ notice: "" });
+
+// ───────── Inactivité : sur un appareil partagé, le code est redemandé après 15 minutes ─────────
+
+const ACTIVITY_KEY = "a2l-hygiene-activity-v1";
+export const IDLE_LIMIT_MS = 15 * 60 * 1000;
+
+/** À appeler à chaque geste de l'utilisateur (toucher, clavier). */
+export function noteActivity(): void {
+  write(ACTIVITY_KEY, Date.now());
+}
+
+/**
+ * Si un agent est connecté et que l'appareil n'a pas été touché depuis 15 minutes,
+ * la session se ferme : sa fiche reste ouverte, il la retrouve en retapant son code.
+ */
+export function lockIfIdle(now = Date.now()): boolean {
+  if (!session.agentId) return false;
+  const last = read<number>(ACTIVITY_KEY) ?? now;
+  if (now - last < IDLE_LIMIT_MS) return false;
+  setSession({ agentId: null, sheetId: null, admin: false });
+  setStatus({ notice: "Session fermée après 15 minutes sans activité. Retape ton code pour reprendre ta fiche." });
+  return true;
+}
 export const useViewTests = (): boolean => useSyncExternalStore(subscribe, () => viewTests);
 export function setViewTests(value: boolean): void {
   viewTests = value;

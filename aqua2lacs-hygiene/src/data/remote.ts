@@ -97,6 +97,8 @@ export const settingsToRow = (s: Settings): Row => ({
   closed_days: s.closedDays,
   active_period: s.activePeriod,
   notify_email: s.notifyEmail,
+  manager_phone: s.managerPhone,
+  oncall_phone: s.oncallPhone,
 });
 export const settingsFromRow = (r: Row | null | undefined, previous: Settings): Settings => ({
   ...previous,
@@ -104,6 +106,8 @@ export const settingsFromRow = (r: Row | null | undefined, previous: Settings): 
   closedDays: (r?.closed_days as string[]) ?? previous.closedDays,
   activePeriod: (r?.active_period as Settings["activePeriod"]) ?? previous.activePeriod,
   notifyEmail: r?.notify_email === undefined ? previous.notifyEmail : String(r.notify_email),
+  managerPhone: r?.manager_phone === undefined ? previous.managerPhone : String(r.manager_phone ?? ""),
+  oncallPhone: r?.oncall_phone === undefined ? previous.oncallPhone : String(r.oncall_phone ?? ""),
 });
 
 export const sheetToRow = (s: Sheet): Row => ({

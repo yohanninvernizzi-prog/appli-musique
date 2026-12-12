@@ -192,6 +192,10 @@ export interface Settings {
   activePeriod: Exclude<Period, "all">;
   adminPinHash: string;
   notifyEmail: string;
+  /** Téléphone du responsable, affiché aux agents en cas d'anomalie urgente. */
+  managerPhone: string;
+  /** Téléphone d'astreinte technique (Engie), affiché aux agents. */
+  oncallPhone: string;
 }
 
 export interface AppData {

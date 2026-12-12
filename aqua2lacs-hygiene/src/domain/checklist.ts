@@ -1,6 +1,6 @@
 import { addDays } from "./dates";
 import { carriesOver, isDue, previousDue } from "./recurrence";
-import type { AppData, Completion, Moment, Task, Zone } from "./types";
+import type { AppData, Completion, Moment, Post, Task, WorkMode, Zone } from "./types";
 
 export interface ChecklistItem {
   task: Task;
@@ -105,6 +105,64 @@ export function remainingMinutes(items: ChecklistItem[]): number {
     total += (i.task.durationMin * (i.passes.length - i.doneCount)) / i.passes.length;
   }
   return Math.round(total);
+}
+
+/** Organisation choisie par l'agent pour son service. */
+export interface WorkContext {
+  mode: WorkMode | null;
+  post: Post;
+}
+
+/**
+ * Tâche « de côté » pour cet agent : accessible, mais hors de sa progression.
+ * Seul : les tâches non essentielles. À deux : les tâches des zones du poste du collègue.
+ */
+export function isSideFor(item: ChecklistItem, ctx: WorkContext): boolean {
+  if (item.bonus) return false;
+  if (ctx.mode === "solo") return !item.task.essential;
+  if (ctx.mode === "duo") {
+    const zonePost = item.zone?.post ?? 0;
+    return zonePost !== 0 && zonePost !== ctx.post;
+  }
+  return false;
+}
+
+/** Heure locale « HH:MM ». */
+export function hhmm(d = new Date()): string {
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/** Moment de la journée en cours à l'heure donnée (le dernier moment déjà commencé). */
+export function currentMoment(moments: Moment[], time: string): Moment | null {
+  const regular = moments.filter((m) => !m.bonus).sort((a, b) => a.startTime.localeCompare(b.startTime));
+  let current: Moment | null = regular[0] ?? null;
+  for (const m of regular) if (m.startTime <= time) current = m;
+  return current;
+}
+
+/**
+ * Tâches essentielles de l'agent, dans les moments déjà commencés, qui n'ont encore ni validation
+ * ni motif « non fait ». Elles doivent recevoir une réponse avant l'envoi de la fiche.
+ * Avec `sheetId`, seul un motif donné sur CETTE fiche compte : le motif d'un collègue ne vaut pas
+ * réponse pour l'agent.
+ */
+export function unansweredEssentials(
+  items: ChecklistItem[],
+  ctx: WorkContext,
+  time: string,
+  sheetId?: string,
+): ChecklistItem[] {
+  const answered = (i: ChecklistItem) => (sheetId === undefined ? !!i.notDone : i.notDone?.sheetId === sheetId);
+  return items.filter(
+    (i) =>
+      !i.bonus &&
+      !i.late &&
+      i.task.essential &&
+      !isSideFor(i, ctx) &&
+      !i.complete &&
+      !answered(i) &&
+      (i.moment?.startTime ?? "00:00") <= time,
+  );
 }
 
 export interface Progress {

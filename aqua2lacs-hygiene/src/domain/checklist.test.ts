@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildChecklist, progressOf } from "./checklist";
+import { buildChecklist, currentMoment, isSideFor, progressOf, unansweredEssentials } from "./checklist";
 import { carriesOver, isScheduled } from "./recurrence";
 import type { AppData, Completion, Recurrence, Task } from "./types";
 
@@ -47,6 +47,8 @@ function data(tasks: Task[], completions: Completion[] = [], closedDays: string[
       activePeriod: "scolaire",
       adminPinHash: "",
       notifyEmail: "",
+      managerPhone: "",
+      oncallPhone: "",
     },
     team: [],
     deletions: [],
@@ -113,6 +115,54 @@ describe("récurrences", () => {
     expect(carriesOver({ type: "weekdays", days: [1, 2, 3] })).toBe(false);
     expect(carriesOver({ type: "weekdays", days: [1] })).toBe(true);
     expect(carriesOver({ type: "once", date: MON })).toBe(true);
+  });
+});
+
+describe("organisation de l'agent (lot 2)", () => {
+  const ess = task("ess", { type: "daily" }, { essential: true });
+  const opt = task("opt", { type: "daily" });
+  const aprem = task("aprem", { type: "daily" }, { essential: true, momentId: "a" });
+  function day(tasks: Task[], completions: Completion[] = []) {
+    const d = data(tasks, completions);
+    d.moments.push({ id: "a", name: "Après-midi", startTime: "12:00", order: 1, bonus: false });
+    d.zones = [{ id: "z", name: "Zone", order: 0, post: 2 }];
+    return d;
+  }
+
+  it("seul : seules les essentielles comptent ; à deux : les zones du collègue sont de côté", () => {
+    const items = buildChecklist(day([ess, opt]), MON);
+    const solo = { mode: "solo" as const, post: 0 as const };
+    expect(items.filter((i) => isSideFor(i, solo)).map((i) => i.task.id)).toEqual(["opt"]);
+    expect(items.filter((i) => isSideFor(i, { mode: "duo", post: 1 })).length).toBe(2);
+    expect(items.filter((i) => isSideFor(i, { mode: "duo", post: 2 })).length).toBe(0);
+  });
+
+  it("motif demandé seulement pour les essentielles des moments déjà commencés", () => {
+    const solo = { mode: "solo" as const, post: 0 as const };
+    const items = buildChecklist(day([ess, opt, aprem]), MON);
+    expect(unansweredEssentials(items, solo, "09:00").map((i) => i.task.id)).toEqual(["ess"]);
+    expect(unansweredEssentials(items, solo, "13:00").map((i) => i.task.id)).toEqual(["ess", "aprem"]);
+  });
+
+  it("une essentielle faite ou avec un motif n'est plus demandée", () => {
+    const solo = { mode: "solo" as const, post: 0 as const };
+    const notDone: Completion = { ...done("aprem", MON), status: "not_done", reason: "Pas le temps" };
+    const items = buildChecklist(day([ess, aprem], [done("ess", MON), notDone]), MON);
+    expect(unansweredEssentials(items, solo, "13:00")).toEqual([]);
+  });
+
+  it("le motif d'un collègue ne vaut pas réponse pour l'agent", () => {
+    const solo = { mode: "solo" as const, post: 0 as const };
+    const fromColleague: Completion = { ...done("ess", MON), status: "not_done", reason: "Pas le temps", sheetId: "autre" };
+    const items = buildChecklist(day([ess], [fromColleague]), MON);
+    expect(unansweredEssentials(items, solo, "13:00", "ma-fiche").map((i) => i.task.id)).toEqual(["ess"]);
+    expect(unansweredEssentials(items, solo, "13:00", "autre")).toEqual([]);
+  });
+
+  it("moment en cours selon l'heure", () => {
+    const moments = day([]).moments;
+    expect(currentMoment(moments, "06:30")?.id).toBe("m");
+    expect(currentMoment(moments, "12:30")?.id).toBe("a");
   });
 });
 

@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { dismissNotice, useSession, useSync } from "./data/store";
+import { dismissNotice, lockIfIdle, noteActivity, useSession, useSync } from "./data/store";
 import { AdminDay, AdminHistory, AdminLogin, AdminSheet } from "./screens/admin";
 import { AdminSettings, AdminTaskEdit, AdminTasks, AdminTeam, AdminTimes, AdminZones } from "./screens/adminRef";
 import { Home, ModeScreen, PinScreen, Recap, Thanks, Today } from "./screens/agent";
@@ -22,7 +22,31 @@ function Notice() {
   );
 }
 
+/** Sur un appareil partagé : le code est redemandé après 15 minutes sans aucun geste. */
+function useIdleLock() {
+  useEffect(() => {
+    const check = () => {
+      if (lockIfIdle()) go("/", true);
+    };
+    check(); // appli rouverte après une longue pause (le lendemain matin, par exemple)
+    noteActivity();
+    const onActivity = () => noteActivity();
+    const onVisible = () => document.visibilityState === "visible" && check();
+    window.addEventListener("pointerdown", onActivity);
+    window.addEventListener("keydown", onActivity);
+    document.addEventListener("visibilitychange", onVisible);
+    const timer = setInterval(check, 30_000);
+    return () => {
+      window.removeEventListener("pointerdown", onActivity);
+      window.removeEventListener("keydown", onActivity);
+      document.removeEventListener("visibilitychange", onVisible);
+      clearInterval(timer);
+    };
+  }, []);
+}
+
 export function App() {
+  useIdleLock();
   return (
     <>
       <Routes />

@@ -181,7 +181,12 @@ function SheetRow({ data, sheet, showDate }: { data: AppData; sheet: Sheet; show
         <em className="tag ok">{n.done} faites</em>
         {n.notDone > 0 && <em className="tag warn">{n.notDone} non faites</em>}
         {n.anomalies > 0 && <em className="tag danger">⚠ {n.anomalies}</em>}
-        {!sheet.sentAt && <em className="tag">non envoyée</em>}
+        {!sheet.sentAt &&
+          (sheet.date < today() ? (
+            <em className="tag danger">non signée par l'agent</em>
+          ) : (
+            <em className="tag">en cours</em>
+          ))}
       </span>
       <Icon name="chevron" size={18} />
     </button>

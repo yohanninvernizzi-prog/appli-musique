@@ -900,6 +900,32 @@ export function AdminSettings() {
       </section>
 
       <section className="card form">
+        <h2>Numéros affichés aux agents</h2>
+        <p className="detail-zone">
+          Montrés quand un agent signale une anomalie et sur l'écran du code (« Urgent ? Appelle… »). Les alertes
+          automatiques ne sont pas encore en place : ces numéros sont le seul moyen de vous joindre vite.
+        </p>
+        <Field label="Téléphone du responsable">
+          <input
+            type="tel"
+            inputMode="tel"
+            value={settings.managerPhone}
+            placeholder="Ex. : 06 12 34 56 78"
+            onChange={(e) => updateSettings({ managerPhone: e.target.value })}
+          />
+        </Field>
+        <Field label="Astreinte technique (Engie)">
+          <input
+            type="tel"
+            inputMode="tel"
+            value={settings.oncallPhone}
+            placeholder="À compléter"
+            onChange={(e) => updateSettings({ oncallPhone: e.target.value })}
+          />
+        </Field>
+      </section>
+
+      <section className="card form">
         <h2>Période en cours</h2>
         <Field label="Période" hint="Les tâches marquées « scolaire » ou « vacances » suivent ce réglage.">
           <select

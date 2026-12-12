@@ -130,6 +130,10 @@ alter table public.sheets add column if not exists archived_at      timestamptz;
 alter table public.sheets add column if not exists archived_reason  text not null default '';
 alter table public.sheets add column if not exists archived_by      uuid;
 
+-- Version 5 (lot 2) : numéros affichés aux agents.
+alter table public.settings add column if not exists manager_phone text not null default '';
+alter table public.settings add column if not exists oncall_phone  text not null default '';
+
 -- Journal des suppressions de fiches par le responsable.
 create table if not exists public.deletions (
   id               uuid primary key default gen_random_uuid(),
@@ -310,7 +314,8 @@ begin
                    'is_test', is_test, 'timing', timing)), '[]'::jsonb)
                    from public.agents),
     'settings', (select jsonb_build_object(
-                   'product_by_weekday', product_by_weekday, 'closed_days', closed_days, 'active_period', active_period)
+                   'product_by_weekday', product_by_weekday, 'closed_days', closed_days, 'active_period', active_period,
+                   'manager_phone', manager_phone, 'oncall_phone', oncall_phone)
                    from public.settings where id = 1),
     -- Les validations du jour, plus celles des tâches périodiques récentes (pour calculer les retards).
     -- Pour les collègues : ni commentaire, ni durée chronométrée, ni photo.

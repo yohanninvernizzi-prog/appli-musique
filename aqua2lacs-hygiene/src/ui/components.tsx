@@ -217,10 +217,28 @@ export function PinPad(props: { onComplete: (pin: string) => string | null | Pro
 }
 
 /** Zone de signature au doigt. Renvoie une image PNG (data URL), ou "" si effacée. */
+/** Un tracé compte comme signature s'il est assez long et assez large (pas un point ni une goutte). */
+export function isRealSignature(length: number, width: number, height: number): boolean {
+  return length >= 80 && width + height >= 50;
+}
+
 export function SignaturePad({ onChange }: { onChange: (dataUrl: string) => void }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const drawing = useRef(false);
   const [empty, setEmpty] = useState(true);
+  const [tooShort, setTooShort] = useState(false);
+  // Longueur totale du tracé et rectangle qui l'englobe, pour refuser un simple point.
+  const trace = useRef({ length: 0, minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity, x: 0, y: 0 });
+  const extend = (x: number, y: number, first = false) => {
+    const t = trace.current;
+    if (!first) t.length += Math.hypot(x - t.x, y - t.y);
+    t.x = x;
+    t.y = y;
+    t.minX = Math.min(t.minX, x);
+    t.maxX = Math.max(t.maxX, x);
+    t.minY = Math.min(t.minY, y);
+    t.maxY = Math.max(t.maxY, y);
+  };
 
   useEffect(() => {
     const canvas = ref.current;
@@ -253,6 +271,7 @@ export function SignaturePad({ onChange }: { onChange: (dataUrl: string) => void
           drawing.current = true;
           const ctx = e.currentTarget.getContext("2d");
           const p = point(e);
+          extend(p.x, p.y, true);
           ctx?.beginPath();
           ctx?.moveTo(p.x, p.y);
           ctx?.lineTo(p.x + 0.1, p.y + 0.1);
@@ -262,6 +281,7 @@ export function SignaturePad({ onChange }: { onChange: (dataUrl: string) => void
           if (!drawing.current) return;
           const ctx = e.currentTarget.getContext("2d");
           const p = point(e);
+          extend(p.x, p.y);
           ctx?.lineTo(p.x, p.y);
           ctx?.stroke();
         }}
@@ -269,10 +289,14 @@ export function SignaturePad({ onChange }: { onChange: (dataUrl: string) => void
           if (!drawing.current) return;
           drawing.current = false;
           setEmpty(false);
-          onChange(e.currentTarget.toDataURL("image/png"));
+          const t = trace.current;
+          const ok = isRealSignature(t.length, t.maxX - t.minX, t.maxY - t.minY);
+          setTooShort(!ok);
+          onChange(ok ? e.currentTarget.toDataURL("image/png") : "");
         }}
       />
       {empty && <span className="signature-hint">Signe ici avec ton doigt</span>}
+      {!empty && tooShort && <span className="signature-short">Trace ta vraie signature : un point ne suffit pas.</span>}
       {!empty && (
         <button
           type="button"
@@ -287,6 +311,8 @@ export function SignaturePad({ onChange }: { onChange: (dataUrl: string) => void
               ctx.restore();
             }
             setEmpty(true);
+            setTooShort(false);
+            trace.current = { length: 0, minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity, x: 0, y: 0 };
             onChange("");
           }}
         >

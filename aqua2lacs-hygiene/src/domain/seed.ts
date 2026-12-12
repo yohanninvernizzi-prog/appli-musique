@@ -423,6 +423,8 @@ export function seedData(): AppData {
       activePeriod: "scolaire",
       adminPinHash: hashPin(DEMO_ADMIN_PIN),
       notifyEmail: "",
+      managerPhone: "",
+      oncallPhone: "",
     },
     team: [],
     deletions: [],
