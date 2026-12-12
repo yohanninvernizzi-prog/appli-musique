@@ -127,7 +127,9 @@ export function Today() {
   const test = !!sheet?.test;
 
   useEffect(() => {
-    if (!session.agentId || !sheet || sheet.sentAt) go("/", true);
+    // Fiche déjà envoyée (appli rouverte sans avoir touché « Terminer ») : on finit proprement le service.
+    if (session.agentId && sheet?.sentAt) go("/merci", true);
+    else if (!session.agentId || !sheet) go("/", true);
     else if (staleSheet) go("/recap", true);
     else if (needsMode) go("/mode", true);
   }, [session.agentId, sheet, staleSheet, needsMode]);
@@ -389,7 +391,8 @@ export function ModeScreen() {
   const [duo, setDuo] = useState(false);
 
   useEffect(() => {
-    if (!session.agentId || !sheet || sheet.sentAt) go("/", true);
+    if (session.agentId && sheet?.sentAt) go("/merci", true);
+    else if (!session.agentId || !sheet) go("/", true);
   }, [session.agentId, sheet]);
   if (!session.agentId || !sheet || sheet.sentAt) return null;
 
@@ -722,7 +725,8 @@ export function Recap() {
   const [anomaly, setAnomaly] = useState(false);
 
   useEffect(() => {
-    if (!session.agentId || !sheet || sheet.sentAt) go("/", true);
+    if (session.agentId && sheet?.sentAt) go("/merci", true);
+    else if (!session.agentId || !sheet) go("/", true);
   }, [session.agentId, sheet]);
   if (!session.agentId || !sheet || sheet.sentAt) return null;
 

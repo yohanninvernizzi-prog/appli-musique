@@ -19,7 +19,7 @@ import {
   updateAgent,
   updateSettings,
   useData,
-  wipeSheets,
+  wipeTestSheets,
 } from "../data/store";
 import { formatDayLong, formatDayNumeric, formatTime, toDay, today, WEEKDAY_NAMES, WEEKDAY_SHORT } from "../domain/dates";
 import { describeRecurrence } from "../domain/recurrence";
@@ -913,9 +913,10 @@ export function AdminSettings() {
       </section>
 
       <section className="card form">
-        <h2>Effacer des fiches</h2>
+        <h2>Effacer les fiches de test</h2>
         <p className="detail-zone">
-          Pour repartir proprement après des essais ou une formation. Chaque suppression est notée dans le journal.
+          Pour repartir proprement après des essais ou une formation. Seules les fiches des profils de test sont
+          effacées. Les fiches réelles ne s'effacent jamais en masse : pour en retirer une, ouvrez-la et archivez-la.
         </p>
         <Field label="Motif (obligatoire)">
           <input value={wipeReason} onChange={(e) => setWipeReason(e.target.value)} placeholder="Ex. : essais avant lancement" />
@@ -923,42 +924,37 @@ export function AdminSettings() {
         {wipeReason.trim().length < 3 ? (
           <p className="detail-zone">Saisissez un motif pour activer les boutons.</p>
         ) : (
-          <div className="btn-row">
-            <ConfirmBtn
-              confirm="Confirmer : effacer les tests"
-              onConfirm={() => {
-                wipeSheets("tests", wipeReason.trim());
-                setWipeReason("");
-              }}
-            >
-              Effacer les fiches de test
-            </ConfirmBtn>
-            <ConfirmBtn
-              confirm="Confirmer : TOUT effacer"
-              onConfirm={() => {
-                wipeSheets("all", wipeReason.trim());
-                setWipeReason("");
-              }}
-            >
-              Effacer toutes les fiches
-            </ConfirmBtn>
-          </div>
+          <ConfirmBtn
+            confirm="Confirmer : effacer les tests"
+            onConfirm={() => {
+              wipeTestSheets(wipeReason.trim());
+              setWipeReason("");
+            }}
+          >
+            Effacer les fiches de test
+          </ConfirmBtn>
         )}
       </section>
 
       <section className="card">
-        <h2>Journal des suppressions</h2>
+        <h2>Journal des suppressions et archivages</h2>
         {data.deletions.length === 0 && <Empty>Aucune suppression.</Empty>}
         <ul className="recap-list">
           {data.deletions.map((d) => (
             <li key={d.id}>
               <span>
-                {d.scope === "sheet"
-                  ? `Fiche de ${d.agentName} du ${formatDayNumeric(d.day)}`
-                  : d.scope === "tests"
-                    ? `Toutes les fiches de test (${d.sheetCount})`
-                    : `Toutes les fiches (${d.sheetCount})`}
-                {d.test && d.scope === "sheet" && <em className="tag warn">test</em>}
+                {d.scope === "archive"
+                  ? `Fiche de ${d.agentName} du ${formatDayNumeric(d.day)} archivée`
+                  : d.scope === "sheet"
+                    ? `Fiche de test de ${d.agentName} du ${formatDayNumeric(d.day)} supprimée`
+                    : d.scope === "tests"
+                      ? `Toutes les fiches de test (${d.sheetCount})`
+                      : `Toutes les fiches (${d.sheetCount})`}
+                {d.scope === "archive" && d.sheetId && (
+                  <button className="linkbtn" onClick={() => go(`/admin/fiche/${d.sheetId}`)}>
+                    Consulter la fiche archivée
+                  </button>
+                )}
                 <small>
                   Le {formatDayNumeric(toDay(new Date(d.deletedAt)))} à {formatTime(d.deletedAt)} · {d.completionCount}{" "}
                   validation{d.completionCount > 1 ? "s" : ""}

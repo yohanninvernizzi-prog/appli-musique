@@ -70,6 +70,8 @@ function done(taskId: string, dueDate: string, doneDate = dueDate, passIndex = 0
     sheetId: null,
     test: false,
     durationSec: null,
+    archived: false,
+    receivedAt: "",
     snapshot: { taskName: "", zoneName: "", momentName: "" },
   };
 }
@@ -164,12 +166,26 @@ describe("checklist du jour", () => {
     expect(buildChecklist(d, MON, true)[0].complete).toBe(true);
   });
 
+  it("deux validations simultanées du même passage comptent pour deux passages", () => {
+    const twice = task("wc", { type: "daily" }, { passes: 2 });
+    const a = { ...done("wc", MON, MON, 0), id: "a", at: `${MON}T14:00:00` };
+    const b = { ...done("wc", MON, MON, 0), id: "b", at: `${MON}T14:00:01` };
+    const [item] = buildChecklist(data([twice], [a, b]), MON);
+    expect(item.doneCount).toBe(2);
+    expect(item.complete).toBe(true);
+  });
+
+  it("les validations d'une fiche archivée ne comptent plus", () => {
+    const d = data([daily], [{ ...done("sols", MON), archived: true }]);
+    expect(buildChecklist(d, MON)[0].complete).toBe(false);
+  });
+
   it("plusieurs passages et progression hors bonus", () => {
     const twice = task("wc", { type: "daily" }, { passes: 2 });
     const bonus = task("toiles", { type: "daily" }, { momentId: "b" });
     const items = buildChecklist(data([twice, bonus], [done("wc", MON, MON, 1)]), MON);
     const wc = items.find((i) => i.task.id === "wc")!;
-    expect(wc.passes.map(Boolean)).toEqual([false, true]);
+    expect(wc.passes.map(Boolean)).toEqual([true, false]);
     expect(wc.complete).toBe(false);
     expect(progressOf(items)).toMatchObject({ done: 1, total: 2 });
   });

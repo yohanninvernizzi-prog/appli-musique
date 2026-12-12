@@ -20,7 +20,9 @@ export interface ChecklistItem {
 }
 
 function occurrenceCompletions(data: AppData, taskId: string, dueDate: string, test: boolean): Completion[] {
-  return data.completions.filter((c) => c.taskId === taskId && c.dueDate === dueDate && !!c.test === test);
+  return data.completions.filter(
+    (c) => c.taskId === taskId && c.dueDate === dueDate && !!c.test === test && !c.archived,
+  );
 }
 
 function buildItem(data: AppData, task: Task, dueDate: string, day: string, test: boolean): ChecklistItem {
@@ -29,9 +31,12 @@ function buildItem(data: AppData, task: Task, dueDate: string, day: string, test
   const passes: (Completion | null)[] = Array.from({ length: passCount }, () => null);
   let notDone: Completion | null = null;
   let cancelled = false;
+  // Les passages sont remplis dans l'ordre chronologique : deux agents qui valident en même temps
+  // le « même » passage comptent bien pour deux passages.
+  const done = comps.filter((c) => c.status === "done").sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
+  done.slice(0, passCount).forEach((c, i) => (passes[i] = c));
   for (const c of comps) {
-    if (c.status === "done" && c.passIndex < passCount) passes[c.passIndex] = c;
-    else if (c.status === "cancelled") cancelled = true;
+    if (c.status === "cancelled") cancelled = true;
     else if (c.status === "not_done" && c.doneDate === day && (!notDone || c.at > notDone.at)) notDone = c;
   }
   const moment = data.moments.find((m) => m.id === task.momentId);

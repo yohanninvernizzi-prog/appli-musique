@@ -112,6 +112,10 @@ export interface Completion {
   test: boolean;
   /** Durée chronométrée en secondes, pauses déduites (null si non mesurée). */
   durationSec: number | null;
+  /** Rattachée à une fiche archivée par le responsable : ne compte plus. */
+  archived: boolean;
+  /** Heure de réception par le serveur (vide tant que non envoyée ou en mode démo). */
+  receivedAt: string;
   /** Copie des libellés au moment de la validation (traçabilité si le référentiel change). */
   snapshot: { taskName: string; zoneName: string; momentName: string };
 }
@@ -140,6 +144,11 @@ export interface Sheet {
   anomaly: boolean;
   /** Tâches de l'équipe encore à faire au moment de l'envoi. */
   remaining: SheetRemainingItem[];
+  /** Heure à laquelle le serveur a reçu l'envoi de la fiche (vide si non connue). */
+  receivedAt: string;
+  /** Archivage par le responsable : la fiche est conservée mais ne compte plus. */
+  archivedAt: string | null;
+  archivedReason: string;
   /** Organisation choisie par l'agent : seul ou à deux (null tant qu'il n'a pas choisi). */
   mode: WorkMode | null;
   /** Poste tenu quand les agents sont deux. */
@@ -162,7 +171,10 @@ export interface TeamMember {
 export interface DeletionLog {
   id: ID;
   deletedAt: string;
-  scope: "sheet" | "tests" | "all";
+  /** Fiche concernée (pour retrouver une fiche archivée). */
+  sheetId: ID | null;
+  /** sheet = fiche de test supprimée ; archive = fiche réelle archivée ; tests = effacement des tests. */
+  scope: "sheet" | "archive" | "tests" | "all";
   agentName: string;
   day: string;
   reason: string;

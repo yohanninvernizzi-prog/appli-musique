@@ -124,6 +124,12 @@ alter table public.completions add column if not exists test      boolean not nu
 alter table public.agents      add column if not exists timing       boolean not null default false;
 alter table public.completions add column if not exists duration_sec integer;
 
+-- Version 4 (lot 1) : heure de réception, archivage des fiches réelles, auteur des suppressions.
+alter table public.sheets add column if not exists sent_received_at timestamptz;
+alter table public.sheets add column if not exists archived_at      timestamptz;
+alter table public.sheets add column if not exists archived_reason  text not null default '';
+alter table public.sheets add column if not exists archived_by      uuid;
+
 -- Journal des suppressions de fiches par le responsable.
 create table if not exists public.deletions (
   id               uuid primary key default gen_random_uuid(),
@@ -136,6 +142,9 @@ create table if not exists public.deletions (
   completion_count integer not null default 0,
   test             boolean not null default false
 );
+
+alter table public.deletions add column if not exists sheet_id   text;
+alter table public.deletions add column if not exists deleted_by uuid;
 
 -- Présélection de départ, appliquée une seule fois (tant que rien n'a été réglé à la main).
 do $$
@@ -235,12 +244,17 @@ language sql immutable as $$
   select trim(p_first) || case when trim(p_last) <> '' then ' ' || upper(left(trim(p_last), 1)) || '.' else '' end;
 $$;
 
+-- Ancienne version à 2 paramètres, remplacée par celle-ci.
+drop function if exists public.a2l_check_pin(text, text);
+
 -- Renvoie 'ok', 'bad_pin' ou 'locked'. Après 5 erreurs, le profil est bloqué 5 minutes.
-create or replace function public.a2l_check_pin(p_agent text, p_pin text) returns text
+-- p_allow_inactive : un profil désactivé peut encore envoyer les actions faites avant sa désactivation.
+create or replace function public.a2l_check_pin(p_agent text, p_pin text, p_allow_inactive boolean default false)
+returns text
 language plpgsql security definer set search_path = public, extensions as $$
 declare a public.agents;
 begin
-  select * into a from public.agents where id = p_agent and active for update;
+  select * into a from public.agents where id = p_agent and (active or p_allow_inactive) for update;
   if not found then return 'bad_pin'; end if;
   if a.locked_until is not null and a.locked_until > now() then return 'locked'; end if;
   if a.pin_hash <> '' and a.pin_hash = crypt(p_pin, a.pin_hash) then
@@ -280,9 +294,13 @@ language plpgsql security definer set search_path = public as $$
 declare
   st text := public.a2l_check_pin(p_agent, p_pin);
   v_test boolean;
+  v_today date;
 begin
   if st <> 'ok' then return jsonb_build_object('error', st); end if;
   select is_test into v_test from public.agents where id = p_agent;
+  -- La date vient du serveur : le téléphone ne peut demander que la veille, le jour même ou le lendemain
+  -- (décalage horaire), jamais un autre jour de l'historique.
+  v_today := case when p_today between current_date - 1 and current_date + 1 then p_today else current_date end;
   return jsonb_build_object(
     'zones',    (select coalesce(jsonb_agg(to_jsonb(z)), '[]'::jsonb) from public.zones z),
     'moments',  (select coalesce(jsonb_agg(to_jsonb(m)), '[]'::jsonb) from public.moments m),
@@ -295,13 +313,18 @@ begin
                    'product_by_weekday', product_by_weekday, 'closed_days', closed_days, 'active_period', active_period)
                    from public.settings where id = 1),
     -- Les validations du jour, plus celles des tâches périodiques récentes (pour calculer les retards).
-    'completions', (select coalesce(jsonb_agg(to_jsonb(c)), '[]'::jsonb)
+    -- Pour les collègues : ni commentaire, ni durée chronométrée, ni photo.
+    'completions', (select coalesce(jsonb_agg(
+                       case when c.agent_id = p_agent then to_jsonb(c)
+                            else to_jsonb(c) - 'comment' - 'duration_sec' - 'photos' end), '[]'::jsonb)
                       from public.completions c
                      -- Un profil de test ne voit que les validations de test, et inversement.
                      where c.test = v_test
-                       and (c.done_date = p_today
-                        or c.due_date = p_today
-                        or (c.due_date >= p_today - 62
+                       -- Les validations d'une fiche archivée ne comptent plus.
+                       and not exists (select 1 from public.sheets a where a.id = c.sheet_id and a.archived_at is not null)
+                       and (c.done_date = v_today
+                        or c.due_date = v_today
+                        or (c.due_date >= v_today - 62
                             and c.status in ('done', 'cancelled')
                             and exists (select 1 from public.tasks t
                                          where t.id = c.task_id and t.recurrence->>'type' <> 'daily')))),
@@ -309,10 +332,11 @@ begin
     'team',     (select coalesce(jsonb_agg(jsonb_build_object(
                    'agent_id', s.agent_id, 'agent_name', s.agent_name, 'mode', s.mode, 'post', s.post)), '[]'::jsonb)
                    from public.sheets s
-                  where s.day = p_today and s.sent_at is null and s.agent_id <> p_agent and s.test = v_test),
+                  where s.day = v_today and s.sent_at is null and s.agent_id <> p_agent and s.test = v_test
+                    and s.archived_at is null),
     'sheets',   (select coalesce(jsonb_agg(to_jsonb(s)), '[]'::jsonb)
                    from public.sheets s
-                  where s.agent_id = p_agent and (s.sent_at is null or s.day = p_today))
+                  where s.agent_id = p_agent and s.archived_at is null and (s.sent_at is null or s.day = v_today))
   );
 end $$;
 
@@ -320,7 +344,8 @@ end $$;
 create or replace function public.agent_sync(p_agent text, p_pin text, p_ops jsonb) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
-  st text := public.a2l_check_pin(p_agent, p_pin);
+  -- Un profil désactivé entre-temps peut encore envoyer ce qu'il avait fait.
+  st text := public.a2l_check_pin(p_agent, p_pin, true);
   op jsonb;
   kind text;
   results jsonb := '[]'::jsonb;
@@ -345,19 +370,30 @@ begin
           outcome := 'forbidden';
         elsif found and existing.sent_at is not null then
           outcome := 'locked';
+        elsif found and s.sent_at is not null and s.sent_at > now() + interval '1 day' then
+          outcome := 'date';
         elsif found then
+          -- received_at (création) n'est jamais réécrite ; sent_received_at note l'heure serveur de l'envoi.
           update public.sheets
              set sent_at = s.sent_at, signature = coalesce(s.signature, ''), initials = coalesce(s.initials, ''),
                  comment = coalesce(s.comment, ''), anomaly = coalesce(s.anomaly, false),
-                 remaining = coalesce(s.remaining, '[]'::jsonb), received_at = now(),
+                 remaining = coalesce(s.remaining, '[]'::jsonb),
+                 sent_received_at = case when s.sent_at is not null then now() else null end,
                  mode = s.mode, post = coalesce(s.post, 0)
            where id = s.id;
+        elsif s.day is null or s.day > current_date + 1 or s.day < current_date - 7
+              or s.started_at > now() + interval '1 day' then
+          -- Fiche datée dans le futur ou de plus de 7 jours : date du téléphone incorrecte.
+          outcome := 'date';
         else
           insert into public.sheets (id, agent_id, agent_name, day, started_at, sent_at, signature, initials, comment, anomaly,
                                      remaining, mode, post, test)
           values (s.id, p_agent, label, s.day, s.started_at, s.sent_at, coalesce(s.signature, ''), coalesce(s.initials, ''),
                   coalesce(s.comment, ''), coalesce(s.anomaly, false), coalesce(s.remaining, '[]'::jsonb),
                   s.mode, coalesce(s.post, 0), v_test);
+          if s.sent_at is not null then
+            update public.sheets set sent_received_at = now() where id = s.id;
+          end if;
         end if;
 
       elsif kind = 'completion' then
@@ -368,6 +404,10 @@ begin
           outcome := 'forbidden';
         elsif existing.sent_at is not null then
           outcome := 'locked';
+        elsif c.done_date is null or c.done_date < existing.day or c.done_date > existing.day + 1
+              or c.done_date > current_date + 1 or c.at > now() + interval '1 day' then
+          -- Validation hors du jour de la fiche, ou datée dans le futur.
+          outcome := 'date';
         else
           insert into public.completions (id, task_id, due_date, done_date, pass_index, status, agent_id, at,
                                           reason, comment, anomaly, photos, sheet_id, snapshot, test, duration_sec)
@@ -427,15 +467,25 @@ declare
   n integer;
 begin
   if not public.is_admin() then raise exception 'Accès réservé au responsable.'; end if;
+  if length(trim(coalesce(p_reason, ''))) < 3 then raise exception 'Motif obligatoire.'; end if;
   select * into s from public.sheets where id = p_id;
-  if not found then return; end if;
+  if not found or s.archived_at is not null then return; end if;
+  select count(*) into n from public.completions where sheet_id = p_id;
   perform set_config('a2l.purge', 'on', true);
-  delete from public.completions where sheet_id = p_id;
-  get diagnostics n = row_count;
-  delete from public.sheets where id = p_id;
+  if s.test then
+    -- Fiche de test : supprimée avec ses validations.
+    delete from public.completions where sheet_id = p_id;
+    delete from public.sheets where id = p_id;
+  else
+    -- Fiche réelle : archivée. Contenu, signature et horodatages restent consultables.
+    update public.sheets
+       set archived_at = now(), archived_reason = trim(p_reason), archived_by = auth.uid()
+     where id = p_id;
+  end if;
   perform set_config('a2l.purge', '', true);
-  insert into public.deletions (scope, agent_name, day, reason, sheet_count, completion_count, test)
-  values ('sheet', s.agent_name, s.day, coalesce(p_reason, ''), 1, n, s.test);
+  insert into public.deletions (scope, sheet_id, agent_name, day, reason, sheet_count, completion_count, test, deleted_by)
+  values (case when s.test then 'sheet' else 'archive' end, p_id, s.agent_name, s.day, trim(p_reason), 1, n, s.test,
+          auth.uid());
 end $$;
 
 -- Responsable : écarter une mesure de temps aberrante (la validation reste, la durée est effacée).
@@ -456,15 +506,17 @@ declare
   n_comps integer;
 begin
   if not public.is_admin() then raise exception 'Accès réservé au responsable.'; end if;
-  if p_scope not in ('tests', 'all') then raise exception 'Portée inconnue.'; end if;
+  -- Les fiches réelles ne s'effacent jamais en masse : seules les fiches de test le peuvent.
+  if p_scope <> 'tests' then raise exception 'Seules les fiches de test peuvent être effacées en masse.'; end if;
+  if length(trim(coalesce(p_reason, ''))) < 3 then raise exception 'Motif obligatoire.'; end if;
   perform set_config('a2l.purge', 'on', true);
-  delete from public.completions where p_scope = 'all' or test;
+  delete from public.completions where test;
   get diagnostics n_comps = row_count;
-  delete from public.sheets where p_scope = 'all' or test;
+  delete from public.sheets where test;
   get diagnostics n_sheets = row_count;
   perform set_config('a2l.purge', '', true);
-  insert into public.deletions (scope, reason, sheet_count, completion_count, test)
-  values (p_scope, coalesce(p_reason, ''), n_sheets, n_comps, p_scope = 'tests');
+  insert into public.deletions (scope, reason, sheet_count, completion_count, test, deleted_by)
+  values ('tests', trim(p_reason), n_sheets, n_comps, true, auth.uid());
 end $$;
 
 -- ───────── Qui a le droit d'appeler quoi ─────────

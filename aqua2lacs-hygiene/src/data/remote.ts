@@ -137,6 +137,9 @@ export const sheetFromRow = (r: Row): Sheet => ({
   mode: r.mode === "solo" || r.mode === "duo" ? r.mode : null,
   post: post(r.post),
   test: !!r.test,
+  receivedAt: r.sent_received_at ? String(r.sent_received_at) : "",
+  archivedAt: r.archived_at ? String(r.archived_at) : null,
+  archivedReason: String(r.archived_reason ?? ""),
 });
 
 export const teamFromRow = (r: Row): TeamMember => ({
@@ -149,6 +152,7 @@ export const teamFromRow = (r: Row): TeamMember => ({
 export const deletionFromRow = (r: Row): DeletionLog => ({
   id: String(r.id),
   deletedAt: String(r.deleted_at),
+  sheetId: r.sheet_id ? String(r.sheet_id) : null,
   scope: r.scope as DeletionLog["scope"],
   agentName: String(r.agent_name ?? ""),
   day: r.day ? String(r.day) : "",
@@ -195,6 +199,8 @@ export const completionFromRow = (r: Row): Completion => {
     sheetId: r.sheet_id ? String(r.sheet_id) : null,
     test: !!r.test,
     durationSec: typeof r.duration_sec === "number" ? r.duration_sec : null,
+    archived: false,
+    receivedAt: r.received_at ? String(r.received_at) : "",
     snapshot: {
       taskName: snap.taskName ?? "",
       zoneName: snap.zoneName ?? "",

@@ -55,6 +55,7 @@ const SESSION_KEY = "a2l-hygiene-session-v1";
 const OUTBOX_KEY = "a2l-hygiene-outbox-v1";
 const PINS_KEY = "a2l-hygiene-pins-v1";
 const TIMER_KEY = "a2l-hygiene-timer-v1";
+const BLOCKED_KEY = "a2l-hygiene-blocked-v1";
 const ADMIN_HISTORY_DAYS = 70;
 
 function read<T>(key: string): T | null {
@@ -91,10 +92,24 @@ function normalize(d: AppData): AppData {
     zones: d.zones.map((z) => ({ ...z, post: z.post ?? 0 })),
     tasks: d.tasks.map((t) => ({ ...t, essential: !!t.essential, draft: !!t.draft })),
     agents: d.agents.map((a) => ({ ...a, test: !!a.test, timing: !!a.timing })),
-    sheets: d.sheets.map((x) => ({ ...x, mode: x.mode ?? null, post: x.post ?? 0, test: !!x.test })),
-    completions: d.completions.map((c) => ({ ...c, test: !!c.test, durationSec: c.durationSec ?? null })),
+    sheets: d.sheets.map((x) => ({
+      ...x,
+      mode: x.mode ?? null,
+      post: x.post ?? 0,
+      test: !!x.test,
+      receivedAt: x.receivedAt ?? "",
+      archivedAt: x.archivedAt ?? null,
+      archivedReason: x.archivedReason ?? "",
+    })),
+    completions: d.completions.map((c) => ({
+      ...c,
+      test: !!c.test,
+      durationSec: c.durationSec ?? null,
+      archived: !!c.archived,
+      receivedAt: c.receivedAt ?? "",
+    })),
     team: d.team ?? [],
-    deletions: d.deletions ?? [],
+    deletions: (d.deletions ?? []).map((x) => ({ ...x, sheetId: x.sheetId ?? null })),
   };
 }
 
@@ -107,6 +122,8 @@ type Op =
   | { kind: "delete_completion"; id: string }
   | { kind: "delete_sheet"; id: string };
 interface Queued {
+  /** Identifiant de l'action dans la file (pour la retirer sans ambiguïté une fois envoyée). */
+  qid: string;
   agentId: string;
   pin: string;
   op: Op;
@@ -134,7 +151,12 @@ const stored = read<AppData>(DATA_KEY);
 let data: AppData = stored ? normalize(stored) : REMOTE ? emptyData() : seedData();
 /** Responsable : regarde-t-il les données réelles ou celles des profils de test ? */
 let viewTests = false;
-let outbox: Queued[] = REMOTE ? (read<Queued[]>(OUTBOX_KEY) ?? []) : [];
+let outbox: Queued[] = REMOTE ? (read<Queued[]>(OUTBOX_KEY) ?? []).map((q) => ({ ...q, qid: q.qid ?? uid() })) : [];
+/**
+ * Agents dont le code a été refusé par le serveur (code changé par le responsable).
+ * Leurs actions restent dans la file, intactes, jusqu'à leur prochaine connexion en ligne.
+ */
+let blockedAgents = new Set<string>(REMOTE ? (read<string[]>(BLOCKED_KEY) ?? []) : []);
 let session: Session = { agentId: null, sheetId: null, admin: false, ...(read<Partial<Session>>(SESSION_KEY) ?? {}) };
 session.admin = false;
 let sessionPin: string | null = read<{ pin?: string }>(SESSION_KEY)?.pin ?? null;
@@ -170,7 +192,7 @@ function mutate(fn: (d: AppData) => AppData, ops: Op[] = []) {
   data = fn(data);
   persist();
   if (REMOTE && ops.length > 0 && session.agentId && sessionPin) {
-    outbox = [...outbox, ...ops.map((op) => ({ agentId: session.agentId!, pin: sessionPin!, op }))];
+    outbox = [...outbox, ...ops.map((op) => ({ qid: uid(), agentId: session.agentId!, pin: sessionPin!, op }))];
     write(OUTBOX_KEY, outbox);
     status = { ...status, pending: outbox.length };
     scheduleSync(400);
@@ -274,36 +296,100 @@ async function agentPull(agentId: string, pin: string): Promise<PullResult> {
   }
 }
 
-/** Envoie la file d'attente. Renvoie false si le réseau n'a pas répondu. */
-async function flushOutbox(): Promise<boolean> {
-  while (supabase && outbox.length > 0) {
-    const { agentId, pin } = outbox[0];
-    let count = 0;
-    while (count < outbox.length && count < 200 && outbox[count].agentId === agentId && outbox[count].pin === pin) count++;
-    const batch = outbox.slice(0, count);
-    let payload: { error?: string; results?: { outcome: string }[] } | null = null;
-    try {
-      const res = await supabase.rpc("agent_sync", { p_agent: agentId, p_pin: pin, p_ops: batch.map((q) => q.op) });
-      if (res.error) return false;
-      payload = res.data;
-    } catch {
-      return false;
+function saveQueue() {
+  write(OUTBOX_KEY, outbox);
+  write(BLOCKED_KEY, [...blockedAgents]);
+  status = { ...status, pending: outbox.length };
+}
+
+function forgetOfflinePin(agentId: string) {
+  const pins = read<Record<string, string>>(PINS_KEY) ?? {};
+  delete pins[agentId];
+  write(PINS_KEY, pins);
+}
+
+const agentLabelById = (agentId: string) => agentName(data, agentId);
+
+const REFUSAL_TEXT: Record<string, string> = {
+  locked: "fiche déjà envoyée",
+  date: "date du téléphone incorrecte",
+  forbidden: "action non autorisée",
+};
+
+let flushing: Promise<boolean> | null = null;
+
+/**
+ * Envoie la file d'attente. Un seul envoi à la fois.
+ * Renvoie false seulement si le réseau n'a pas répondu.
+ */
+function flushOutbox(): Promise<boolean> {
+  flushing ??= doFlush().finally(() => (flushing = null));
+  return flushing;
+}
+
+async function doFlush(): Promise<boolean> {
+  if (!supabase) return true;
+  // Chaque agent est envoyé à part : un envoi refusé pour l'un ne bloque pas les autres.
+  const agents = [...new Set(outbox.map((q) => q.agentId))].filter((a) => !blockedAgents.has(a));
+  for (const agentId of agents) {
+    for (;;) {
+      const mine = outbox.filter((q) => q.agentId === agentId);
+      if (mine.length === 0) break;
+      const pin = mine[0].pin;
+      const batch: Queued[] = [];
+      for (const q of mine) {
+        if (q.pin !== pin || batch.length >= 200) break;
+        batch.push(q);
+      }
+      let payload: { error?: string; results?: { outcome: string }[] } | null = null;
+      try {
+        const res = await supabase.rpc("agent_sync", { p_agent: agentId, p_pin: pin, p_ops: batch.map((q) => q.op) });
+        // Statut 0 : la requête n'a pas abouti (pas de réseau). Rien n'est retiré de la file.
+        if (res.error && !res.status) return false;
+        if (res.error) {
+          // Erreur du serveur pour cet agent : on garde ses actions et on passe à l'agent suivant.
+          setStatus({ notice: `Envoi de ${agentLabelById(agentId)} refusé par le serveur. Nouvel essai automatique.` });
+          break;
+        }
+        payload = res.data;
+      } catch {
+        return false; // pas de réseau : rien n'est retiré de la file
+      }
+      if (payload?.error === "locked") break; // trop d'essais : on réessaiera plus tard
+      if (payload?.error) {
+        // Code refusé (changé par le responsable) : on GARDE les actions, elles partiront
+        // dès que l'agent se reconnectera avec son nouveau code.
+        blockedAgents.add(agentId);
+        forgetOfflinePin(agentId);
+        saveQueue();
+        const waiting = outbox.filter((q) => q.agentId === agentId).length;
+        setStatus({
+          notice: `Le code de ${agentLabelById(agentId)} a changé. ${waiting} action${waiting > 1 ? "s" : ""} en attente : reconnecte-toi avec le nouveau code pour les envoyer.`,
+        });
+        if (session.agentId === agentId) setSession({ agentId: null, sheetId: null, admin: false });
+        break;
+      }
+      const sent = new Set(batch.map((q) => q.qid));
+      outbox = outbox.filter((q) => !sent.has(q.qid));
+      saveQueue();
+      const refused = (payload?.results ?? []).map((r) => r.outcome).filter((o) => o !== "ok");
+      if (refused.length > 0) {
+        const why = [...new Set(refused.map((o) => REFUSAL_TEXT[o] ?? o))].join(", ");
+        setStatus({
+          notice: `${refused.length} action${refused.length > 1 ? "s" : ""} refusée${refused.length > 1 ? "s" : ""} par le serveur (${why}).`,
+        });
+      } else setStatus({});
     }
-    if (payload?.error === "locked") return false; // blocage temporaire : on réessaiera
-    outbox = outbox.slice(count);
-    write(OUTBOX_KEY, outbox);
-    if (payload?.error) {
-      // Code PIN changé entre-temps : ces actions ne peuvent plus être attribuées.
-      setStatus({ notice: "Code modifié par le responsable : reconnecte-toi. Les dernières actions n'ont pas été envoyées." });
-      if (session.agentId === agentId) setSession({ agentId: null, sheetId: null, admin: false });
-      continue;
-    }
-    const refused = (payload?.results ?? []).filter((r) => r.outcome !== "ok").length;
-    if (refused > 0) {
-      setStatus({ notice: `${refused} action${refused > 1 ? "s" : ""} refusée${refused > 1 ? "s" : ""} par le serveur (fiche déjà envoyée ?).` });
-    } else setStatus({});
   }
   return true;
+}
+
+/** Après une connexion en ligne réussie : les actions bloquées repartent avec le nouveau code. */
+function releaseBlocked(agentId: string, pin: string) {
+  if (!blockedAgents.has(agentId) && !outbox.some((q) => q.agentId === agentId && q.pin !== pin)) return;
+  blockedAgents.delete(agentId);
+  outbox = outbox.map((q) => (q.agentId === agentId ? { ...q, pin } : q));
+  saveQueue();
 }
 
 async function adminPull(from = adminLoadedFrom || addDays(today(), -ADMIN_HISTORY_DAYS)): Promise<boolean> {
@@ -322,10 +408,12 @@ async function adminPull(from = adminLoadedFrom || addDays(today(), -ADMIN_HISTO
       supabase!.from("completions").select("*").or(`done_date.gte.${from},due_date.gte.${from}`).order("id").range(a, b),
     );
     adminLoadedFrom = from;
+    // Les validations d'une fiche archivée restent visibles dans la fiche mais ne comptent plus.
+    const archivedIds = new Set(sheets.filter((r) => r.archived_at).map((r) => String(r.id)));
     data = {
       ...applyReference({ zones, moments, tasks, agents, settings: settings[0] ?? null }, data),
       sheets: sheets.map(sheetFromRow),
-      completions: completions.map(completionFromRow),
+      completions: completions.map(completionFromRow).map((c) => ({ ...c, archived: archivedIds.has(c.sheetId ?? "") })),
       deletions: deletions.map(deletionFromRow).sort((a, b) => b.deletedAt.localeCompare(a.deletedAt)),
       team: [],
     };
@@ -454,6 +542,9 @@ function openSheetFor(agentId: string, pin: string | null) {
     mode: null,
     post: 0,
     test: !!agent?.test,
+    receivedAt: "",
+    archivedAt: null,
+    archivedReason: "",
   };
   setSession({ agentId, sheetId: sheet.id, admin: false }, pin);
   mutate((d) => ({ ...d, sheets: [...d.sheets, sheet] }), [{ kind: "sheet", row: sheetToRow(sheet) }]);
@@ -476,19 +567,21 @@ export async function loginAgent(agentId: string, pin: string): Promise<string |
     session = { ...session, admin: false };
     adminLoadedFrom = "";
   }
-  await flushOutbox();
   const res = await agentPull(agentId, pin);
   if (res === "bad_pin") return "Code incorrect, réessaie.";
   if (res === "locked") return "Trop d'essais. Réessaie dans 5 minutes.";
   if (res === "offline") {
     // Sans réseau : on accepte le code s'il a déjà servi sur cet appareil.
+    if (blockedAgents.has(agentId)) return "Ton code a changé. Connecte-toi une première fois avec du réseau.";
     const known = read<Record<string, string>>(PINS_KEY)?.[agentId];
     if (!known) return "Pas de réseau. Une première connexion en ligne est nécessaire sur cet appareil.";
     if (known !== hashPin(pin)) return "Code incorrect, réessaie.";
     setStatus({ online: false });
   } else {
     rememberPin(agentId, pin);
+    releaseBlocked(agentId, pin);
     setStatus({ online: true });
+    await flushOutbox();
   }
   openSheetFor(agentId, pin);
   return null;
@@ -613,6 +706,8 @@ function baseCompletion(item: ChecklistItem, passIndex: number): Completion {
     sheetId: session.sheetId,
     test: session.admin ? viewTests : sessionIsTest(),
     durationSec: null,
+    archived: false,
+    receivedAt: "",
     snapshot: {
       taskName: item.task.name,
       zoneName: item.zone?.name ?? "",
@@ -630,9 +725,17 @@ function addCompletion(c: Completion, obsolete: (x: Completion) => boolean) {
   );
 }
 
+/** Dernière validation par tâche : protège contre le double tap (gants, écran mouillé). */
+const lastValidation = new Map<string, number>();
+const DOUBLE_TAP_MS = 1200;
+
 /** Valide le prochain passage libre d'une tâche. Renvoie la validation créée. */
 export function validateTask(item: ChecklistItem, durationSec: number | null = null): Completion | null {
   if (!session.agentId || !sheetIsOpen(session.sheetId)) return null;
+  const tapKey = `${session.sheetId}:${item.task.id}@${item.dueDate}`;
+  const now = Date.now();
+  if (now - (lastValidation.get(tapKey) ?? 0) < DOUBLE_TAP_MS) return null;
+  lastValidation.set(tapKey, now);
   const passIndex = item.passes.findIndex((p) => p === null);
   if (passIndex === -1) return null;
   const c: Completion = { ...baseCompletion(item, passIndex), durationSec };
@@ -785,55 +888,69 @@ function logDeletion(entry: Omit<DeletionLog, "id" | "deletedAt">): DeletionLog 
   return { ...entry, id: uid(), deletedAt: new Date().toISOString() };
 }
 
-/** Responsable : supprime une fiche et ses validations. Le motif est conservé dans le journal. */
+/**
+ * Responsable : retire une fiche du suivi. Le motif est obligatoire et noté dans le journal.
+ * - Fiche de test : supprimée avec ses validations.
+ * - Fiche réelle : ARCHIVÉE. Elle ne compte plus, mais son contenu, sa signature et ses
+ *   horodatages restent consultables (traçabilité en cas de contrôle).
+ */
 export function deleteSheet(id: string, reason: string): void {
   const sheet = data.sheets.find((s) => s.id === id);
-  if (!session.admin || !sheet) return;
-  const removed = data.completions.filter((c) => c.sheetId === id).length;
-  mutate((d) => ({
-    ...d,
-    sheets: d.sheets.filter((s) => s.id !== id),
-    completions: d.completions.filter((c) => c.sheetId !== id),
-    deletions: [
-      logDeletion({
-        scope: "sheet",
-        agentName: sheet.agentName,
-        day: sheet.date,
-        reason,
-        sheetCount: 1,
-        completionCount: removed,
-        test: sheet.test,
-      }),
-      ...d.deletions,
-    ],
-  }));
+  if (!session.admin || !sheet || sheet.archivedAt) return;
+  const count = data.completions.filter((c) => c.sheetId === id).length;
+  const entry = logDeletion({
+    scope: sheet.test ? "sheet" : "archive",
+    sheetId: id,
+    agentName: sheet.agentName,
+    day: sheet.date,
+    reason,
+    sheetCount: 1,
+    completionCount: count,
+    test: sheet.test,
+  });
+  if (sheet.test) {
+    mutate((d) => ({
+      ...d,
+      sheets: d.sheets.filter((s) => s.id !== id),
+      completions: d.completions.filter((c) => c.sheetId !== id),
+      deletions: [entry, ...d.deletions],
+    }));
+  } else {
+    const archivedAt = new Date().toISOString();
+    mutate((d) => ({
+      ...d,
+      sheets: d.sheets.map((s) => (s.id === id ? { ...s, archivedAt, archivedReason: reason } : s)),
+      completions: d.completions.map((c) => (c.sheetId === id ? { ...c, archived: true } : c)),
+      deletions: [entry, ...d.deletions],
+    }));
+  }
   adminWrite(`sheet:${id}`, () => supabase!.rpc("admin_delete_sheet", { p_id: id, p_reason: reason }));
 }
 
-/** Responsable : efface toutes les fiches de test, ou toutes les fiches. */
-export function wipeSheets(scope: "tests" | "all", reason: string): void {
+/** Responsable : efface toutes les fiches de TEST. Les fiches réelles ne s'effacent jamais en masse. */
+export function wipeTestSheets(reason: string): void {
   if (!session.admin) return;
-  const gone = (test: boolean) => scope === "all" || test;
   mutate((d) => ({
     ...d,
-    sheets: d.sheets.filter((s) => !gone(s.test)),
-    completions: d.completions.filter((c) => !gone(c.test)),
+    sheets: d.sheets.filter((s) => !s.test),
+    completions: d.completions.filter((c) => !c.test),
     deletions: [
       logDeletion({
-        scope,
+        scope: "tests",
+        sheetId: null,
         agentName: "",
         day: "",
         reason,
-        sheetCount: d.sheets.filter((s) => gone(s.test)).length,
-        completionCount: d.completions.filter((c) => gone(c.test)).length,
-        test: scope === "tests",
+        sheetCount: d.sheets.filter((s) => s.test).length,
+        completionCount: d.completions.filter((c) => c.test).length,
+        test: true,
       }),
       ...d.deletions,
     ],
   }));
   if (REMOTE && supabase) {
     void (async () => {
-      const { error } = await supabase.rpc("admin_wipe", { p_scope: scope, p_reason: reason });
+      const { error } = await supabase.rpc("admin_wipe", { p_scope: "tests", p_reason: reason });
       if (error) setStatus({ notice: "La suppression n'a pas pu être enregistrée. Vérifiez le réseau." });
       await adminPull();
     })();

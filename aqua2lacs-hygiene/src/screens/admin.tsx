@@ -146,6 +146,15 @@ function TestSwitch() {
 const modeLabel = (sheet: Sheet) =>
   sheet.mode === "duo" ? `à deux · poste ${sheet.post}` : sheet.mode === "solo" ? "seul" : "";
 
+/** Écart lisible entre l'heure du téléphone et l'heure de réception, s'il dépasse 15 minutes. */
+function lateBy(phoneIso: string, serverIso: string): string {
+  const minutes = Math.round((new Date(serverIso).getTime() - new Date(phoneIso).getTime()) / 60000);
+  if (Math.abs(minutes) < 15) return "";
+  const abs = Math.abs(minutes);
+  const txt = abs >= 1440 ? `${Math.round(abs / 1440)} j` : abs >= 60 ? `${Math.floor(abs / 60)} h ${abs % 60} min` : `${abs} min`;
+  return minutes > 0 ? `reçue ${txt} plus tard` : `heure du téléphone en avance de ${txt}`;
+}
+
 function sheetCounts(data: AppData, sheet: Sheet) {
   const comps = data.completions.filter((c) => c.sheetId === sheet.id);
   return {
@@ -188,9 +197,11 @@ export function AdminDay() {
   const items = useMemo(() => buildChecklist(data, day, viewTests), [data, day, viewTests]);
   const progress = progressOf(items);
   const sheets = data.sheets
-    .filter((s) => s.date === day && s.test === viewTests)
+    .filter((s) => s.date === day && s.test === viewTests && !s.archivedAt)
     .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
-  const taskAnomalies = data.completions.filter((c) => c.doneDate === day && c.anomaly && c.test === viewTests);
+  const taskAnomalies = data.completions.filter(
+    (c) => c.doneDate === day && c.anomaly && c.test === viewTests && !c.archived,
+  );
   const sheetAnomalies = sheets.filter((s) => s.anomaly && s.sentAt);
   // Les tâches essentielles manquantes d'abord : ce sont elles qui comptent même en effectif réduit.
   const missing = items
@@ -335,7 +346,7 @@ export function AdminHistory() {
   useEffect(() => ensureHistory(from), [from]);
 
   const sheets = data.sheets
-    .filter((s) => s.date >= from && s.date <= to && s.test === viewTests)
+    .filter((s) => s.date >= from && s.date <= to && s.test === viewTests && !s.archivedAt)
     .filter((s) => !agentId || s.agentId === agentId)
     .filter(
       (s) => !zoneName || data.completions.some((c) => c.sheetId === s.id && c.snapshot.zoneName === zoneName),
@@ -416,8 +427,19 @@ export function AdminSheet({ id }: { id: string }) {
               ? `${formatDayNumeric(toDay(new Date(sheet.sentAt)))} à ${formatTime(sheet.sentAt)}`
               : "Pas encore envoyée"}
           </dd>
+          {sheet.receivedAt && (
+            <>
+              <dt>Reçue par le serveur</dt>
+              <dd>
+                {formatDayNumeric(toDay(new Date(sheet.receivedAt)))} à {formatTime(sheet.receivedAt)}
+                {sheet.sentAt && lateBy(sheet.sentAt, sheet.receivedAt) && (
+                  <em className="tag warn">envoi différé : {lateBy(sheet.sentAt, sheet.receivedAt)}</em>
+                )}
+              </dd>
+            </>
+          )}
           <dt>État</dt>
-          <dd>{sheet.sentAt ? "🔒 Verrouillée" : "En cours"}</dd>
+          <dd>{sheet.archivedAt ? "🗄 Archivée" : sheet.sentAt ? "🔒 Verrouillée" : "En cours"}</dd>
           {sheet.mode && (
             <>
               <dt>Organisation</dt>
@@ -426,6 +448,13 @@ export function AdminSheet({ id }: { id: string }) {
           )}
         </dl>
         {sheet.test && <p className="banner-test">Fiche de test : elle ne compte pas dans le suivi.</p>}
+        {sheet.archivedAt && (
+          <p className="banner-warn">
+            Fiche archivée le {formatDayNumeric(toDay(new Date(sheet.archivedAt)))} à {formatTime(sheet.archivedAt)} ·
+            motif : « {sheet.archivedReason || "non précisé"} ». Elle ne compte plus dans le suivi mais reste
+            consultable.
+          </p>
+        )}
         {sheet.comment && (
           <p className={sheet.anomaly ? "banner-warn" : "detail-text"}>
             {sheet.anomaly ? "⚠ Anomalie : " : "Commentaire : "}« {sheet.comment} »
@@ -445,6 +474,9 @@ export function AdminSheet({ id }: { id: string }) {
                 {c.snapshot.taskName}
                 {c.dueDate < c.doneDate && <em className="tag warn">prévue le {formatDayShort(c.dueDate)}</em>}
                 {c.anomaly && <em className="tag danger">⚠ anomalie</em>}
+                {c.receivedAt && lateBy(c.at, c.receivedAt) && (
+                  <em className="tag warn">{lateBy(c.at, c.receivedAt)}</em>
+                )}
                 <small>
                   {c.snapshot.zoneName} · {c.snapshot.momentName}
                 </small>
@@ -509,15 +541,22 @@ export function AdminSheet({ id }: { id: string }) {
           </p>
         </section>
       )}
-      <ConfirmBtn confirm="Oui, supprimer cette fiche…" onConfirm={() => setDeleting(true)}>
-        Supprimer cette fiche
-      </ConfirmBtn>
+      {!sheet.archivedAt && (
+        <ConfirmBtn
+          confirm={sheet.test ? "Oui, supprimer cette fiche…" : "Oui, archiver cette fiche…"}
+          onConfirm={() => setDeleting(true)}
+        >
+          {sheet.test ? "Supprimer cette fiche de test" : "Archiver cette fiche"}
+        </ConfirmBtn>
+      )}
 
       {deleting && (
-        <Modal title="Supprimer la fiche" onClose={() => setDeleting(false)}>
+        <Modal title={sheet.test ? "Supprimer la fiche de test" : "Archiver la fiche"} onClose={() => setDeleting(false)}>
           <p className="detail-text">
-            La fiche de {sheet.agentName} et ses {comps.length} validation{comps.length > 1 ? "s" : ""} seront effacées.
-            Les tâches concernées redeviendront « non faites ». La suppression sera notée dans le journal.
+            {sheet.test
+              ? `La fiche de test de ${sheet.agentName} et ses ${comps.length} validation(s) seront effacées.`
+              : `La fiche de ${sheet.agentName} et ses ${comps.length} validation(s) ne compteront plus : les tâches concernées redeviendront « non faites ». La fiche reste consultable depuis le journal, dans les Réglages.`}{" "}
+            L'opération est notée dans le journal avec son motif.
           </p>
           <Field label="Motif (obligatoire)">
             <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Ex. : fiche d'essai" />
@@ -531,7 +570,7 @@ export function AdminSheet({ id }: { id: string }) {
               back("/admin/jour");
             }}
           >
-            Supprimer définitivement
+            {sheet.test ? "Supprimer définitivement" : "Archiver"}
           </Btn>
         </Modal>
       )}
